@@ -1,7 +1,7 @@
 const fs=require('fs'),vm=require('vm'),assert=require('assert');
 const src=fs.readFileSync('public/app.js','utf8');
 function fn(name){const start=src.indexOf('function '+name+'(');assert(start>=0,name);let depth=0,open=src.indexOf('{',start);for(let i=open;i<src.length;i++){if(src[i]==='{')depth++;if(src[i]==='}'&&!--depth)return src.slice(start,i+1);}throw Error(name)}
-const context={state:{week:10,nflDirectorySync:{season:2026,currentWeek:10}},nflPlayerMetaCache:{'2026:10':{data:{players:{'123':{teamId:'4',weeklyProjectedPoints:16.5,lastCompletedPoints:22.4,lastCompletedWeek:9}}}}},nflMatchupCache:{'2026:10':{data:{teams:{'4':{status:'upcoming'}}}}},weeklyDirectory:{},selectedMatchupWeek:()=>10,fmt:n=>String(n),esc:x=>x,tradeGiving:[],tradeReceiving:[],jsAttr:x=>JSON.stringify(x)};
+const context={state:{week:10,nflDirectorySync:{season:2026,currentWeek:10}},nflPlayerMetaCache:{'2026:10':{data:{players:{'123':{teamId:'4',weeklyProjectedPoints:16.5,lastCompletedPoints:22.4,lastCompletedWeek:9}}}}},nflMatchupCache:{'2026:10':{data:{teams:{'4':{status:'upcoming'}}}}},weeklyDirectory:{},selectedMatchupWeek:()=>10,nflPlayerName:p=>p.name,fmt:n=>String(n),esc:x=>x,tradeGiving:[],tradeReceiving:[],jsAttr:x=>JSON.stringify(x)};
 vm.createContext(context);vm.runInContext(['playerNextProjection','weeklyCell','tradeLastScore','tradePlayerRow'].map(fn).join('\n'),context);
 const player={id:'espn-123',espnId:'123',name:'Example Player',pos:'RB',slot:'BENCH'};
 assert.equal(context.playerNextProjection(player),16.5);

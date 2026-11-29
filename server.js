@@ -9,6 +9,7 @@ const { Pool } = require('pg');
 const { initializeESPN, getESPNPlayers } = require('./espn');
 const liveNFL = require('./live-nfl');
 const eventLedger = require('./event-ledger');
+const {repairHistoricalScores}=require('./score-repair');
 const postseason = require('./postseason');
 const audibleCommentary = require('./audible-commentary');
 const tradeCentral = require('./trade-central');
@@ -1685,7 +1686,7 @@ async function api(req,res,route){
       }
       return send(res,200,{...result,status:'available',groups,points:scored.points,
         breakdown:scored.breakdown,statDetails:isDefense?scored.statDetails:undefined,unsupported:scored.unsupported,
-        notice:isDefense?'ESPN box-score-only D/ST scoring.':'Unified offensive event/box-score scoring.'});
+        notice:isDefense?'ESPN D/ST scoring with verified team play attribution.':'Unified offensive event/box-score scoring.'});
     }catch(e){return send(res,503,{error:'Live NFL game statistics unavailable',details:e.message});}
   }
   if(req.method==='GET'&&route==='/api/players/weekly'){
@@ -2447,18 +2448,18 @@ async function syncPlayerDirectory(){
     const completed=weeks.flatMap(x=>x.games.map(g=>({...g,week:x.week})))
       .filter(g=>g.status==='final');
     const boxscores=await mapBounded(completed,2,async game=>{
-      try{const summary=await liveNFL.fetchGame(game.id);return {game,stats:liveNFL.playerStats(summary),events:liveNFL.playEvents(summary)};}
+      try{const summary=await liveNFL.fetchGame(game.id);return {game,summary,stats:liveNFL.playerStats(summary)};}
       catch(e){console.warn('Directory game',game.id,e.message);return null;}
     });
     await change(s=>{
       const directory={...(s.nflWeeklyDirectory||{})};
       for(const entry of boxscores.filter(Boolean)){
-        const {game,stats,events}=entry;
+        const {game,summary,stats}=entry;
         for(const [athleteId,playerStats] of stats){
           const previous=directory[athleteId];
           // Select the latest COMPLETED game by NFL week, not processing order.
           if(previous?.season===season&&previous?.gameStatus==='final'&&previous.week>game.week)continue;
-          const result=liveNFL.scorePlayer(playerStats,settingsOf(s).scoring,events);
+          const result=authoritativeGameScore(summary,playerStats,settingsOf(s).scoring,game);
           directory[athleteId]={points:result.points,breakdown:result.breakdown,
             gameId:game.id,opponent:game.teams.find(t=>t.id!==playerStats.teamId)?.abbreviation||null,
             gameStatus:'final',kickoff:game.kickoff,week:game.week,season,
@@ -2655,5 +2656,30 @@ setInterval(()=>processTradeDeadlines().catch(e=>console.warn('Trade deadline:',
 // Lightweight, periodic process-level telemetry; does not retain heap snapshots.
 const memoryReport=setInterval(()=>console.info('[memory-health]',JSON.stringify(resourceJobs.status())),60000);
 memoryReport.unref();
-init().then(()=>server.listen(PORT,()=>console.log('Fantasy Audible running on '+PORT)))
+async function runApprovedScoreRepair(){
+  const encoded=process.env.FANTASY_AUDIBLE_SCORE_REPAIR;
+  if(!encoded)return;
+  try{
+    const plan=JSON.parse(encoded);
+    const result=await repairHistoricalScores(pool,plan,{
+      scoring:s=>settingsOf(s).scoring,
+      refreshEditorial(s,accounts,matchups){
+        const weeks=new Set(matchups.map(m=>m.week));
+        const first=Math.min(...weeks);
+        const editions=(s.editorial||[]).filter(e=>e.kind==='recap'&&weeks.has(e.week)||e.kind==='rankings'&&e.week>first)
+          .sort((a,b)=>a.week-b.week);
+        const updated=[];
+        for(const old of editions){
+          const edition=editorialEdition(s,old.kind,old.week,accounts);
+          if(!edition)continue;
+          Object.assign(old,edition,{publishedAt:old.publishedAt,updatedAt:new Date().toISOString()});
+          updated.push(old.id);
+        }
+        return updated;
+      }
+    });
+    console.info('[historical-score-repair]',plan.id,result.matchups.length,'matchups');
+  }catch(error){console.error('[historical-score-repair]',error.message);}
+}
+init().then(runApprovedScoreRepair).then(()=>server.listen(PORT,()=>console.log('Fantasy Audible running on '+PORT)))
   .catch(e=>{console.error('Database startup failed:',e);process.exit(1);});

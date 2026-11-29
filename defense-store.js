@@ -1,8 +1,7 @@
 'use strict';
 // A missing field is not a zero. Game/team/stat keys are shared by every league.
 const {defenseStats,scoreDefense}=require('./live-nfl');
-const COUNT_FIELDS=new Set(['sacks','interceptions','forcedFumble','fumbleRecovered','safety','blockedKick','interceptionTD','fumbleReturnTD','kickoffReturnTD','puntReturnTD','twoPointReturn','onePointSafety']);
-const FIELDS=['sacks','interceptions','forcedFumble','fumbleRecovered','safety','blockedKick','interceptionTD','fumbleReturnTD','kickoffReturnTD','puntReturnTD','twoPointReturn','onePointSafety'];
+const FIELDS=['sacks','interceptions','forcedFumble','fumbleRecovered','safety','blockedKick','interceptionTD','fumbleReturnTD','kickoffReturnTD','puntReturnTD','blockedKickReturnTD','twoPointReturn','onePointSafety'];
 async function init(pool){
  await pool.query(`CREATE TABLE IF NOT EXISTS fantasy_audible_defense_conflicts (
  season INTEGER NOT NULL,game_id TEXT NOT NULL,team_id TEXT NOT NULL,stat TEXT NOT NULL,
@@ -22,7 +21,7 @@ function observations(summary,game){
   for(const field of FIELDS){
    const value=box.stats[field];
    if(!Number.isInteger(value)||value<0)continue;
-   result.push({team,field,value,source:Object.hasOwn(playerTotals.get(team)||{},field)?'ESPN attributed player defensive totals':'ESPN defensive box score',verified:true});
+   result.push({team,field,value,source:Object.hasOwn(playerTotals.get(team)||{},field)?'ESPN attributed player defensive totals':box.statSources[field],verified:true});
   }
   if(box.opponentFound&&Number.isInteger(Number(box.pointsAllowed))&&Number(box.pointsAllowed)>=0&&box.pointsAllowed!==null&&box.pointsAllowed!==undefined)result.push({team,field:'pointsAllowed',value:box.pointsAllowed,source:'ESPN game scoreboard',verified:true});
   if(Number.isInteger(box.yardsAllowed)&&box.yardsAllowed>=0)result.push({team,field:'yardsAllowed',value:box.yardsAllowed,source:'ESPN offensive team total',verified:true});
@@ -46,8 +45,8 @@ async function ingest(pool,season,game,summary){
    ON CONFLICT(season,game_id,team_id,stat) DO UPDATE SET
    observed_at=NOW(),game_final=(fantasy_audible_defense_stats.game_final OR EXCLUDED.game_final),
    verified=(fantasy_audible_defense_stats.verified OR EXCLUDED.verified),
-   source=CASE WHEN fantasy_audible_defense_stats.game_final AND NOT EXCLUDED.game_final THEN fantasy_audible_defense_stats.source WHEN fantasy_audible_defense_stats.stat='forcedFumble' AND fantasy_audible_defense_stats.source LIKE 'ESPN Fantasy weekly actual%' THEN fantasy_audible_defense_stats.source ELSE EXCLUDED.source END,
-   value=CASE WHEN fantasy_audible_defense_stats.game_final AND NOT EXCLUDED.game_final THEN fantasy_audible_defense_stats.value WHEN fantasy_audible_defense_stats.stat='forcedFumble' AND fantasy_audible_defense_stats.source LIKE 'ESPN Fantasy weekly actual%' THEN fantasy_audible_defense_stats.value ELSE EXCLUDED.value END`,
+   source=CASE WHEN (fantasy_audible_defense_stats.game_final AND NOT EXCLUDED.game_final) OR (EXCLUDED.source='ESPN team-attributed play' AND fantasy_audible_defense_stats.source<>'ESPN team-attributed play' AND NOT (EXCLUDED.game_final AND NOT fantasy_audible_defense_stats.game_final)) THEN fantasy_audible_defense_stats.source WHEN fantasy_audible_defense_stats.stat='forcedFumble' AND fantasy_audible_defense_stats.source LIKE 'ESPN Fantasy weekly actual%' THEN fantasy_audible_defense_stats.source ELSE EXCLUDED.source END,
+   value=CASE WHEN (fantasy_audible_defense_stats.game_final AND NOT EXCLUDED.game_final) OR (EXCLUDED.source='ESPN team-attributed play' AND fantasy_audible_defense_stats.source<>'ESPN team-attributed play' AND NOT (EXCLUDED.game_final AND NOT fantasy_audible_defense_stats.game_final)) THEN fantasy_audible_defense_stats.value WHEN fantasy_audible_defense_stats.stat='forcedFumble' AND fantasy_audible_defense_stats.source LIKE 'ESPN Fantasy weekly actual%' THEN fantasy_audible_defense_stats.value ELSE EXCLUDED.value END`,
    [season,String(game.id),x.team,x.field,x.value,x.source,x.verified,game.status==='final']);
  }
  return incoming.length;

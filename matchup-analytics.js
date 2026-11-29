@@ -1,6 +1,7 @@
 'use strict';
 // Historical, scoring-aware estimates. Never substitutes ESPN's own projections.
 const nfl=require('./live-nfl');
+const {playerLedger}=require('./event-ledger');
 const cache=new Map();
 const POS=['QB','RB','WR','TE'];
 const round=n=>Math.round(n*10)/10;
@@ -14,17 +15,15 @@ async function build(season,week,rules){
  const data=await Promise.all(games.map(async g=>{
   try{return {game:g,summary:await nfl.fetchGame(g.id)};}catch{return null;}
  }));
- const playerGames=new Map(),defenses=new Map();
+ const playerGames=new Map();
  for(const item of data){if(!item)continue;
   const {game,summary}=item,stats=nfl.playerStats(summary);
   for(const p of stats.values()){
-   const position=String(p.position||'');
    const team=game.teams.find(t=>String(t.id)===String(p.teamId));
    if(!team)continue;
    const opponent=game.teams.find(t=>String(t.id)!==String(p.teamId));
    if(!opponent)continue;
-   const rosterPos=position||null;
-   const scored=nfl.scorePlayer(p,rules);
+   const scored=playerLedger(summary,p,rules);
    if(!Number.isFinite(scored.points))continue;
    const key=String(p.id);if(!playerGames.has(key))playerGames.set(key,[]);
    playerGames.get(key).push({points:scored.points,week:game.week,teamId:String(p.teamId),opponentId:String(opponent.id)});
@@ -59,7 +58,7 @@ async function analytics(season,week,rules,positions){
     .sort((a,b)=>a.average-b.average);
    if(rows.length===32)rows.forEach((r,i)=>{rankings[r.teamId+':'+pos]={rank:i+1,averageAllowed:round(r.average),sample:r.games};});
   }
-  return {players,rankings,method:'Historical ESPN box scores using league scoring; estimates, not official ESPN projections',gamesProcessed:raw.gamesProcessed,sampleWeeks:raw.sampleWeeks};
+  return {players,rankings,method:'Historical ESPN plays and box scores using league scoring; estimates, not official ESPN projections',gamesProcessed:raw.gamesProcessed,sampleWeeks:raw.sampleWeeks};
  })();cache.set(key,{at:Date.now(),pending});
  try{const data=await pending;cache.set(key,{at:Date.now(),data});return data;}
  catch(e){cache.delete(key);throw e;}

@@ -12,7 +12,11 @@ function parse(raw,season,week){
   const records=[...(Array.isArray(player.stats)?player.stats:[]),...(Array.isArray(entry.stats)?entry.stats:[])];
   const valid=records.filter(r=>Number(r.seasonId)===Number(season)&&Number(r.scoringPeriodId)===Number(week)&&Number(r.statSourceId)===0&&Number(r.statSplitTypeId)===1&&r.stats&&typeof r.stats==='object');
   if(!valid.length)continue;
-  const values=[...new Set(valid.map(r=>Object.hasOwn(r.stats,'106')?Number(r.stats['106']):0))];
+  const values=[...new Set(valid.map(r=>{
+   if(!Object.hasOwn(r.stats,'106'))return 0;
+   const value=r.stats['106'];
+   return value!=null&&String(value).trim()!==''?Number(value):NaN;
+  }))];
   if(values.length!==1||!Number.isInteger(values[0])||values[0]<0){
    result.set(teamId,{conflict:true,values});continue;
   }

@@ -1,16 +1,28 @@
 'use strict';
 // Unofficial ESPN site API adapter. No artificial scoring if a feed is missing.
+const {attributePlay,rosterFor}=require('./play-attribution');
 const BASE='https://site.api.espn.com/apis/site/v2/sports/football/nfl';
 const TEAM_IDS={'ARI':'22','ATL':'1','BAL':'33','BUF':'2','CAR':'29','CHI':'3','CIN':'4','CLE':'5','DAL':'6','DEN':'7','DET':'8','GB':'9','HOU':'34','IND':'11','JAX':'30','JAC':'30','KC':'12','LV':'13','LAR':'14','LA':'14','MIA':'15','MIN':'16','NE':'17','NO':'18','NYG':'19','NYJ':'20','PHI':'21','PIT':'23','SF':'25','SEA':'26','TB':'27','TEN':'10','WAS':'28'};
 async function json(url){const response=await fetch(url,{signal:AbortSignal.timeout(12000),headers:{Accept:'application/json'}});if(!response.ok)throw Error(`NFL data HTTP ${response.status}`);return response.json();}
 function stateOf(event){const t=event.status?.type||event.competitions?.[0]?.status?.type||{};return t.completed?'final':t.state==='in'?'playing':t.state==='post'?'final':'upcoming';}
-function eventGames(board){return (board.events||[]).map(e=>({id:String(e.id),week:Number(board.week?.number||board.week?.week||0),season:Number(board.season?.year||0),kickoff:e.date||e.competitions?.[0]?.date,status:stateOf(e),teams:(e.competitions?.[0]?.competitors||[]).map(c=>({id:String(c.team?.id),abbreviation:c.team?.abbreviation,homeAway:c.homeAway,score:Number(c.score||0)}))})).filter(g=>g.teams.length===2);}
+function eventGames(board){return (board.events||[]).map(e=>({id:String(e.id),week:Number(board.week?.number||board.week?.week||0),season:Number(board.season?.year||0),kickoff:e.date||e.competitions?.[0]?.date,status:stateOf(e),teams:(e.competitions?.[0]?.competitors||[]).map(c=>({id:String(c.team?.id),abbreviation:c.team?.abbreviation,homeAway:c.homeAway,score:c.score==null||String(c.score).trim()===''?null:Number(c.score)}))})).filter(g=>g.teams.length===2);}
 const number=x=>{const n=Number(String(x??'').replace(/,/g,''));return Number.isFinite(n)?n:0;};
 function rowValues(group,row){const labels=group.labels||[],values=row.stats||[];const result={};for(let i=0;i<labels.length;i++)result[String(labels[i]).toUpperCase().replace(/[^A-Z0-9]/g,'')]=values[i];return result;}
 function get(v,...keys){for(const k of keys){const x=v[k.replace(/[^A-Z0-9]/g,'')];if(x!==undefined)return number(x);}return 0;}
-function playerStats(summary){const out=new Map();for(const team of summary.boxscore?.players||[])for(const group of team.statistics||[])for(const entry of group.athletes||[]){const athlete=entry.athlete||{};if(!athlete.id)continue;const id=String(athlete.id);let p=out.get(id);if(!p){p={id,teamId:String(team.team?.id),name:athlete.displayName,passing:{},rushing:{},receiving:{},kicking:{},misc:{}};out.set(id,p);}const values=rowValues(group,entry);const name=String(group.name||group.type||'').toLowerCase();if(name.includes('pass'))Object.assign(p.passing,values);else if(name.includes('rush'))Object.assign(p.rushing,values);else if(name.includes('receiv'))Object.assign(p.receiving,values);else if(name.includes('kick')||name.includes('field'))Object.assign(p.kicking,values);else if(name.includes('return')||name.includes('fumbl')||name.includes('misc'))Object.assign(p.misc,values);
+const boxCache=new WeakMap();
+function playerStats(summary){if(boxCache.has(summary))return boxCache.get(summary);const out=new Map();for(const team of summary.boxscore?.players||[])for(const group of team.statistics||[])for(const entry of group.athletes||[]){const athlete=entry.athlete||{};if(!athlete.id)continue;const id=String(athlete.id);let p=out.get(id);if(!p){p={id,teamId:String(team.team?.id),name:athlete.displayName,passing:{},rushing:{},receiving:{},kicking:{},misc:{},returns:{}};out.set(id,p);}const values=rowValues(group,entry);const name=String(group.name||group.type||'').toLowerCase();if(name.includes('pass'))Object.assign(p.passing,values);else if(name.includes('rush'))Object.assign(p.rushing,values);else if(name.includes('receiv'))Object.assign(p.receiving,values);else if(/^(?:kick|kickoff) ?returns?$/.test(name))p.returns.kickoffReturnTD=values.TD;
+else if(/^punt ?returns?$/.test(name))p.returns.puntReturnTD=values.TD;
+else if(name==='interceptions')p.returns.interceptionReturnTD=values.TD;
+else if(name.includes('defen')||name.includes('misc')||name.includes('fumbl')){
+ const aliases={blockedKickReturnTD:['BLOCKEDKICKRETURNTD','BLKKRTD'],fumbleRecoveryTD:['FUMBLERECOVERYTD','FUMBLERETURNTD','FRTD'],twoPointReturn:['TWOPOINTRETURN','2PTRETURN'],onePointSafety:['ONEPOINTSAFETY','1PTSAFETY']};
+ for(const [kind,keys] of Object.entries(aliases)){
+  const key=keys.find(x=>values[x]!=null);
+  if(key)p.returns[kind]=values[key];
+ }
+ if(!name.includes('defen'))Object.assign(p.misc,values);
+}else if(name.includes('kick')||name.includes('field'))Object.assign(p.kicking,values);else if(name.includes('return')||name.includes('fumbl')||name.includes('misc'))Object.assign(p.misc,values);
 if(name.includes('fumbl'))p.fumbleGroupSeen=true;}
-return out;}
+boxCache.set(summary,out);return out;}
 // Stable, deduplicated game event stream. Keep the richest revision of a play.
 function rawPlays(summary){
  const seen=new Map();
@@ -53,46 +65,28 @@ function gameTracker(summary,gameId){
   notice:current?'Current drive reported by ESPN':'No active drive reported by ESPN',
   updatedAt:new Date().toISOString()};
 }
+const attributionCache=new WeakMap();
+function gameAttributions(summary){
+ if(attributionCache.has(summary))return attributionCache.get(summary);
+ const roster=rosterFor(summary,playerStats(summary));
+ const teams=(summary.header?.competitions?.[0]?.competitors||summary.boxscore?.teams||[])
+  .map(x=>String(x.team?.id||'')).filter(Boolean);
+ const scores=new Map((summary.scoringPlays||[]).map(p=>[String(p.id),p]));
+ const plays=rawPlays(summary).map(raw=>{
+  const id=String(raw.id), scoringRecord=scores.get(id);
+  const e={id,teamId:String(raw.team?.id||raw.teamId||''),text:String(raw.text||raw.shortText||''),
+    type:String(raw.type?.text||''),scoring:!!raw.scoringPlay,scoringRecord,raw};
+  return {...e,...attributePlay(e,roster,teams)};
+ });
+ attributionCache.set(summary,plays);
+ return plays;
+}
 function playEvents(summary){
- const events=[];
- for(const play of rawPlays(summary)){
-  const desc=String(play.text||play.shortText||'');
-  const type=String(play.type?.text||'');
-  const teamId=String(play.team?.id||play.teamId||'');
-  const participants=(play.participants||[]).map(x=>String(x.athlete?.id||x.id||'')).filter(Boolean);
-  const fg=/\b(?:field goal|FG)\b/i.test(desc+' '+type);
-  if(fg){
-   const m=desc.match(/\b(\d{1,2})\s*[- ]?(?:yard|yd)\s+(?:field goal|fg)\b/i)||desc.match(/\b(?:field goal|fg)\s+(?:of\s+|from\s+)?(\d{1,2})\s*(?:yards?|yds?)\b/i);
-   const yards=m?Number(m[1]):null;
-   const missed=/\b(?:no good|missed|blocked|wide left|wide right|failed)\b/i.test(desc);
-   const made=!missed&&(/\b(?:good|successful|made)\b/i.test(desc)||play.scoringPlay===true);
-   // ESPN scoring-play entries sometimes omit participants. Preserve the
-   // team and kicker name; resolve against the boxscore's kicker roster.
-   const name=desc.match(/^\s*(?:\d+\s*[- ]?(?:yard|yd)\s+)?(?:field goal\s+)?(?:by\s+)?([A-Z][a-zA-Z.'-]+(?:\s+[A-Z][a-zA-Z.'-]+){1,2})\s+(?:\d+\s*[- ]?(?:yard|yd)|field goal)/i);
-   if((made||missed)&&yards!==null)events.push({playId:String(play.id),kind:made?'fieldGoalMade':'fieldGoalMissed',yards,athleteId:participants.length===1?participants[0]:null,teamId,kickerName:name?.[1]||null,text:desc});
-  }
-  const isSack=/\bsacked\b|\bsack\b/i.test(desc+' '+type);
-  const isInterception=/\bintercepted\b/i.test(desc);
-  const isFumbleRecovery=/\bfumble\b.*\brecover(?:ed|y)\b/i.test(desc);
-  const isSafety=/\bsafety\b/i.test(desc+' '+type);
-  const isBlocked=/\bblocked\b.*\b(?:punt|field goal|kick)\b|\b(?:punt|field goal|kick)\b.*\bblocked\b/i.test(desc);
-  // Defense on the snap is the opponent of the offensive play team. Never
-  // guess on turnovers/returns where ESPN does not identify possession.
-  for(const [kind,yes] of Object.entries({sack:isSack,interception:isInterception,fumbleRecovery:isFumbleRecovery,safety:isSafety,blockedKick:isBlocked}))
-   if(yes)events.push({playId:String(play.id),kind,offenseTeamId:teamId,text:desc});
- }
- return events;
+ return gameAttributions(summary).flatMap(e=>e.events.filter(x=>x.kind==='fgMade'||x.kind==='fgMiss')
+   .map(x=>({playId:e.id,kind:x.kind==='fgMade'?'fieldGoalMade':'fieldGoalMissed',yards:x.value,athleteId:x.athleteId,text:e.text})));
 }
 function resolveKickerEvents(events,p){
- const name=String(p.name||'').toLowerCase().replace(/[^a-z ]/g,'').trim();
- const last=name.split(/\s+/).at(-1);
- return events.filter(e=>e.kind.startsWith('fieldGoal')&&(String(e.athleteId||'')===String(p.id)||(!e.athleteId&&(!e.teamId||String(e.teamId)===String(p.teamId))&&last&&new RegExp('\\b'+last+'\\b','i').test(e.text||''))));
-}
-function defenseEvents(events,teamId,opponentId){
- const counts={sacks:0,interceptions:0,fumbleRecovered:0,safety:0,blockedKick:0};
- const types={sack:'sacks',interception:'interceptions',fumbleRecovery:'fumbleRecovered',safety:'safety',blockedKick:'blockedKick'};
- for(const e of events){const key=types[e.kind];if(key&&opponentId&&String(e.offenseTeamId)===String(opponentId))counts[key]++;}
- return counts;
+ return events.filter(e=>e.kind.startsWith('fieldGoal')&&e.athleteId&&String(e.athleteId)===String(p.id));
 }
 function scorePlayer(p,rules,events=[]){
  const pass=rules.passing||{},rush=rules.rushing||{},rec=rules.receiving||{},
@@ -185,6 +179,9 @@ const BOX_FIELDS={
  fumbleRecovered:['FR','FUMREC','FUMRECS','FUMBLERECOVERIES','FUMBLERECOVERY','FUMRECOVERED'],
  safety:['SFTY','SFTYS','SAF','SAFETIES'],
  blockedKick:['BLK','BLOCKS','BLOCKEDKICKS','KICKSBLKD'],
+ blockedKickReturnTD:['BLKKRTD','BLOCKEDKICKRETURNTD','BLOCKEDKICKRETURNTOUCHDOWNS'],
+ twoPointReturn:['2PTRETURN','TWOPOINTRETURN','DEFENSIVETWOPOINTRETURNS'],
+ onePointSafety:['1PTSAFETY','ONEPOINTSAFETY','ONEPOINTSAFETIES'],
  interceptionTD:['TD','INTTD','INTTDS','INTERCEPTIONTDS','INTERCEPTIONTOUCHDOWNS'],
  fumbleReturnTD:['FRTD','FRTDS','FUMRETTD','FUMBLERETURNTD','FUMBLERETURNTOUCHDOWNS'],
  kickoffReturnTD:['TD','KRTD','KRTDS','KICKRETURNTD','KICKRETURNTOUCHDOWNS'],
@@ -200,7 +197,8 @@ const TEAM_STAT_NAMES={
  forcedFumble:['defensivefumblesforced','specialteamsfumblesforced','defensivemiscellaneousfumblesforced'],
  fumbleRecovered:['defensivefumblesrecovered','specialteamsfumblesrecovered','defensivemiscellaneousfumblesrecovered'],
  safety:['defensivesafeties','safeties'],
- blockedKick:['defensivespecialteamsblocks','blockedkicks','blockedpunts'],
+ blockedKick:['defensivespecialteamsblocks','blockedkicks'],
+ blockedKickReturnTD:['blockedkickreturntouchdowns','blockedkickreturntds'],
  interceptionTD:['interceptionsreturnedtouchdowns','interceptionreturntouchdowns'],
  fumbleReturnTD:['fumblereturntouchdowns','fumblesopponentrecoverytouchdowns'],
  kickoffReturnTD:['kickreturntouchdowns','kickoffreturntouchdowns'],
@@ -349,9 +347,27 @@ function lostFumblesByTeam(summary){
  }
  return result;
 }
+function interceptionsThrown(summary, teamId){
+ const team=(summary.boxscore?.players||[]).find(t=>String(t.team?.id)===teamId);
+ const group=team?.statistics?.find(g=>String(g.name||g.type).toLowerCase()==='passing');
+ const index=(group?.labels||[]).findIndex(label=>normalizedLabel(label)==='INT');
+ const rows=group?.athletes||[];
+ if(index<0||!rows.length)return null;
+ const totals=rows.filter(row=>/^(TEAM|TOTALS?)$/i.test(String(row.athlete?.displayName||'').trim()));
+ const values=(totals.length?totals:rows).map(row=>row.stats?.[index]);
+ if(!values.every(value=>value!=null&&/^\d+$/.test(String(value).trim())))return null;
+ return values.reduce((count,value)=>count+Number(value),0);
+}
 function defenseStats(summary,game,events=[]){
  const teams=summary.boxscore?.teams||[];
  const output=new Map(),players=defensivePlayerTotals(summary),lost=lostFumblesByTeam(summary);
+ const verifiedEvents=new Map();
+ for(const play of gameAttributions(summary))for(const {teamId,kind} of play.teamEvents){
+  if(game.teams.filter(t=>String(t.id)===teamId).length!==1)continue;
+  const counts=verifiedEvents.get(teamId)||{};
+  counts[kind]=(counts[kind]||0)+1;
+  verifiedEvents.set(teamId,counts);
+ }
  for(const team of teams){
   const id=String(team.team?.id||'');if(!id)continue;
   const stats=officialTeamStats(team);
@@ -360,12 +376,22 @@ function defenseStats(summary,game,events=[]){
   for(const [key,value] of Object.entries(players.get(id)||{})){
    stats[key]=value;
   }
-  const opponent=game.teams.find(t=>String(t.id)!==id);
+  const statSources=Object.fromEntries(Object.keys(stats).map(key=>[key,'ESPN box score']));
+  const opponent=game.teams.length===2&&game.teams.some(t=>String(t.id)===id)?game.teams.find(t=>String(t.id)!==id):null;
+  if(opponent&&!Object.hasOwn(stats,'interceptions')){
+   const thrown=interceptionsThrown(summary,String(opponent.id));
+   if(thrown!==null){stats.interceptions=thrown;statSources.interceptions='ESPN opponent interceptions thrown';}
+  }
+  const eventCounts=verifiedEvents.get(id)||{};
+  for(const [key,value] of Object.entries(eventCounts)){
+   if(!Object.hasOwn(stats,key)){stats[key]=value;statSources[key]='ESPN team-attributed play';}
+  }
   // An opponent's officially recorded LOST fumble is a turnover credited to
   // this D/ST. Never use this team's generic REC (own recoveries included).
   if(opponent&&lost.has(String(opponent.id))&&!Object.hasOwn(stats,'fumbleRecovered'))
    stats.fumbleRecovered=lost.get(String(opponent.id));
-  const oppBox=teams.find(t=>String(t.team?.id)!==id);
+  if(Object.hasOwn(stats,'fumbleRecovered'))statSources.fumbleRecovered||='ESPN opponent fumbles lost';
+  const oppBox=opponent&&teams.find(t=>String(t.team?.id)===String(opponent.id));
   // ESPN team-stat keys vary across summary revisions. Prefer an explicit
   // offensive total; only derive it when both net passing and rushing exist.
   const oppStats=new Map();
@@ -386,8 +412,7 @@ function defenseStats(summary,game,events=[]){
    const passing=lookup(['NETPASSINGYARDS','NETPASSYARDS','PASSINGNETYARDS','PASSYDSNET']);
    if(Number.isFinite(rushing)&&Number.isFinite(passing))yards=rushing+passing;
   }
-  output.set(id,{stats,playEventCounts:null,
-   playFeedAvailable:false,
+  output.set(id,{stats,statSources,playEventCounts:eventCounts,
    pointsAllowed:opponent?.score,yardsAllowed:Number.isFinite(yards)?yards:null,
    opponentFound:!!opponent,gameStatus:game.status});
  }
@@ -404,8 +429,9 @@ function scoreDefense(input,rules){
    safety:'Safeties',blockedKick:'Blocked kicks',
    interceptionTD:'Interception return touchdowns',fumbleReturnTD:'Fumble return touchdowns',
    kickoffReturnTD:'Kickoff return touchdowns',puntReturnTD:'Punt return touchdowns',
+   blockedKickReturnTD:'Blocked kick return touchdowns',
    twoPointReturn:'Defensive two-point returns',onePointSafety:'One-point safeties'})){
-   if(Object.hasOwn(d,key))add(label,d[key],key==='sacks'?r.sack:key==='interceptions'?r.interception:r[key]);else missing.push(label);
+   if(Object.hasOwn(d,key))add(label,d[key],key==='sacks'?r.sack:key==='interceptions'?r.interception:r[key]);else if(Number(r[key==='sacks'?'sack':key==='interceptions'?'interception':key]))missing.push(label);
  }
  const rawPA=input?.pointsAllowed;
  const pa=rawPA===null||rawPA===undefined||rawPA===''?NaN:Number(rawPA);
@@ -428,7 +454,7 @@ function scoreDefense(input,rules){
   if(Number.isFinite(rate)){points+=rate;breakdown.push({label:`Yards allowed: ${ya} (range ${range})`,quantity:1,rate,points:rate,bracket:true});}
  }else missing.push('Yards allowed');
  // Missing categories above remain explicitly unresolved, not scored as zero.
- // Box-score-first D/ST does not claim play-by-play verification.
+ // Team-owned plays can supply categories that the box score omits.
  return {points:Math.round(points*100)/100,breakdown,unsupported:missing};
 }
 function teamId(player){
@@ -474,4 +500,4 @@ async function fetchGame(id){
  }catch(e){console.warn('NFL CDN play feed unavailable for',id,e.message);}
  return summary;
 }
-module.exports={TEAM_IDS,loadWeek,verifyTeamBye,fetchGame,playerStats,rawPlays,gameTracker,playEvents,resolveKickerEvents,defenseEvents,scorePlayer,defenseStats,scoreDefense,teamId,defensivePlayerTotals,lostFumblesByTeam};
+module.exports={TEAM_IDS,loadWeek,verifyTeamBye,fetchGame,playerStats,rawPlays,gameTracker,gameAttributions,playEvents,resolveKickerEvents,scorePlayer,defenseStats,scoreDefense,teamId,defensivePlayerTotals,lostFumblesByTeam};
