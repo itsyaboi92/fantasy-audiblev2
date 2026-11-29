@@ -2670,8 +2670,15 @@ async function runApprovedScoreRepair(){
       refreshEditorial(s,accounts,matchups){
         const weeks=new Set(matchups.map(m=>m.week));
         const first=Math.min(...weeks);
-        const editions=(s.editorial||[]).filter(e=>e.kind==='recap'&&weeks.has(e.week)||e.kind==='rankings'&&e.week>first)
-          .sort((a,b)=>a.week-b.week);
+        const outlookWeeks=new Set(plan.finalOutlookWeeks||weeks);
+        const finalOutlook=week=>{
+          const fixtures=s.frozenMatchupSchedule?.[week]||[];
+          return outlookWeeks.has(week)&&fixtures.length>0&&
+            fixtures.every(f=>s.weeklyLedger?.[week]?.matchups?.[f.id]?.status==='final');
+        };
+        const editions=(s.editorial||[]).filter(e=>
+          e.kind==='recap'&&weeks.has(e.week)||e.kind==='rankings'&&e.week>first||
+          e.kind==='outlook'&&finalOutlook(e.week)).sort((a,b)=>a.week-b.week);
         const updated=[];
         for(const old of editions){
           const edition=editorialEdition(s,old.kind,old.week,accounts);
