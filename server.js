@@ -2638,8 +2638,12 @@ setInterval(pollLiveInjuries,30000);
 setInterval(()=>resourceJobs.run('faSyncRosterStatuses',faSyncRosterStatuses),5*60000);
 setTimeout(()=>resourceJobs.run('faSyncRosterStatuses',faSyncRosterStatuses),12000);
 setTimeout(pollLiveInjuries,18000);
-setInterval(()=>resourceJobs.run('syncPlayerDirectory',syncPlayerDirectory),15*60*1000);
-setTimeout(()=>resourceJobs.run('syncPlayerDirectory',syncPlayerDirectory),12000);
+// Stagger directory sync from roster and minute-boundary scoring jobs.
+setTimeout(()=>{
+  const sync=()=>resourceJobs.run('syncPlayerDirectory',syncPlayerDirectory);
+  sync();
+  setInterval(sync,15*60*1000);
+},40000);
 setInterval(activateLeagueSchedule,60000);
 setTimeout(activateLeagueSchedule,3000);
 setInterval(()=>resourceJobs.run('syncNFLScoring',syncNFLScoring),60000);

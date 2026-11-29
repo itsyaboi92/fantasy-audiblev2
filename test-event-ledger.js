@@ -173,3 +173,11 @@ test('Explicit unavailable Fantasy forced-fumble values cannot become verified z
  const payload=[{defaultPositionId:16,proTeamId:21,stats:[{seasonId:2026,scoringPeriodId:12,statSourceId:0,statSplitTypeId:1,stats:{106:null}}]}];
  assert.equal(parse(payload,2026,12).get('21').conflict,true);
 });
+test('A final D/ST read does not keep an unconfirmed live play award',async()=>{
+ const pool={query:async()=>({rows:[{stat:'blockedKickReturnTD',value:1,source:'ESPN team-attributed play',verified:true,game_final:false}]})};
+ const live=await defenseStore.get(pool,2026,{...game,status:'playing'},'21',rules);
+ const final=await defenseStore.get(pool,2026,game,'21',rules);
+ assert.equal(live.points,6);
+ assert.equal(final.points,0);
+ assert.equal(final.verification.blockedKickReturnTD.present,false);
+});
