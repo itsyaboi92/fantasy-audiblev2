@@ -2207,7 +2207,7 @@ async function syncNFLScoring(){
         const calculated=player.pos==='D/ST'?(defenseScores.get(`${game.id}:${liveNFL.teamId(player)}`)||null):authoritativeGameScore(box.summary,player,settingsOf(s).scoring,game);
         if(!calculated)continue;
         // Never replace a known score with a zero from an empty or incomplete feed.
-        if(player.pos!=='D/ST'&&!eventLedger.ledger(box.summary).length){player.liveScoreStatus='PLAY_FEED_UNAVAILABLE';continue;}
+        if(player.pos!=='D/ST'&&(!calculated.hasEvidence||!eventLedger.ledger(box.summary).length)){player.liveScoreStatus='PLAY_FEED_UNAVAILABLE';continue;}
         // Credit verified field-goal makes at the minimum configured rate; mark unknown distances partial.
         // Do not overwrite an in-progress injury handcuff's credited points.
         if(player.scoringMode==='handcuff'){
@@ -2265,7 +2265,7 @@ async function reconcileHistoricalMatchups(){
   const season=Number(state.scheduleSeason||process.env.NFL_SEASON||new Date().getUTCFullYear());
   const weeks=Object.keys(state.weeklyLedger||{}).map(Number).filter(w=>Number.isInteger(w)&&w>=1&&w<=18).sort((a,b)=>a-b);
   for(const week of weeks){
-   const snapshotMatches=Object.values(state.weeklyLedger?.[week]?.matchups||{});
+   const snapshotMatches=Object.values(state.weeklyLedger?.[week]?.matchups||{}).filter(m=>m.status!=='final');
    if(!snapshotMatches.length)continue;
    let games;try{games=await liveNFL.loadWeek(season,week);}catch(e){console.warn('Historical reconciliation schedule:',week,e.message);continue;}
    if(!games.length||games.some(g=>g.status!=='final'))continue;
@@ -2358,7 +2358,7 @@ async function reconcileHistoricalMatchups(){
    await change((s,accounts)=>{
     const matches=s.weeklyLedger?.[week]?.matchups||{};
     for(const u of updates){
-     const match=matches[u.matchId];if(!match)continue;
+     const match=matches[u.matchId];if(!match||match.status==='final')continue;
      const entry=(match[u.side]||[]).find(x=>String(x.id)===u.id);
      if(!entry||entry.scoringMode&&entry.scoringMode!=='later')continue;
      // Candidate selection already checked a persisted later-kickoff swap.

@@ -66,7 +66,8 @@ function playerLedger(summary,p,rules){
   }
  }
  const scored=scoreEvents(events,rules);
- return {...scored,events,discrepancies,sources,complete:plays.length>0&&discrepancies.every(x=>x.resolved==='box-score-category'),source:'hybrid-category-reconciliation',unsupported:discrepancies.filter(x=>x.resolved==='unverified-distance').map(x=>x.stat+' distance unverified')};
+ const hasEvidence=Object.keys(aggregate).length>0||events.length>0;
+ return {...scored,events,discrepancies,sources,hasEvidence,complete:hasEvidence&&plays.length>0&&discrepancies.every(x=>x.resolved==='box-score-category'),source:'hybrid-category-reconciliation',unsupported:discrepancies.filter(x=>x.resolved==='unverified-distance').map(x=>x.stat+' distance unverified')};
 }
 function eventYards(e){const t=e.text,kind=e.type;if(/\b(?:kickoff|punt|field goal|extra point|penalty|timeout|kneel)\b/i.test(kind+' '+t))return null;if(/\bintercepted\b|\bincomplete\b|\bno gain\b/i.test(t))return 0;
  if(/\bsacked\b/i.test(t))return playYards(t);if(/\b(?:pass|rush|run|scramble)\b/i.test(kind+' '+t))return playYards(t);return null;}

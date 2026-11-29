@@ -76,6 +76,7 @@ async function get(pool,season,game,teamId,rules){
  if(!r.rows.length)return null;
  const stats={},details={};let pointsAllowed=null,yardsAllowed=null;
  for(const row of r.rows){
+  if(game.status==='final'&&!row.game_final&&row.source==='ESPN team-attributed play')continue;
   const value=Number(row.value);
   if(row.stat==='pointsAllowed')pointsAllowed=value;
   else if(row.stat==='yardsAllowed')yardsAllowed=value;
