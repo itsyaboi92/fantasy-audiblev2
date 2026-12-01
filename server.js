@@ -488,6 +488,7 @@ async function activateLeagueSchedule(){
 // Shared roster points are transient. Never use them for a different NFL week.
 const {currentWeekScore,ledgerScore,ledgerLineup,ledgerTotal,updateWeeklyLedger,leagueStandings}=require('./league-ledger');
 // V24: Persisted, league-scoped editorial editions. No invented game results.
+const EDITORIAL_LIMIT=48;
 function editorialWeek(s){return Math.max(1,Math.min(18,Number(s.week)||1));}
 function editorialTeam(s,id){return s.managers.find(m=>m.id===id)?.team||'Unknown team';}
 function editorialEdition(s,kind,week,accounts=[]){
@@ -496,10 +497,17 @@ function editorialEdition(s,kind,week,accounts=[]){
   const title=kind==='recap'?`Week ${week}: The Final Whistle`:kind==='rankings'?`Week ${week}: Power Rankings`:kind==='preview'?`Week ${week}: Matchup Preview`:`Week ${week}: Sunday Outlook`;
   const lines=[];
   if(kind==='recap'){
-    const finals=audibleCommentary.matchupCommentary(s,week).sort((a,b)=>b.margin-a.margin);
-    if(!finals.length)return null;
+    if(!fixtures.length)return null;
+    const pending=audibleCommentary.pendingRecapFixtures(s,week);
+    const pendingMatchupIds=pending.map(f=>f.id);
+    const verifiedIds=new Set(fixtures.filter(f=>!pendingMatchupIds.includes(f.id)).map(f=>f.id));
+    const finals=audibleCommentary.matchupCommentary(s,week)
+      .filter(match=>verifiedIds.has(match.id)).sort((a,b)=>b.margin-a.margin);
+    if(pending.length)lines.push(`Score verification is still pending for ${pending.length} of ${fixtures.length} matchups. This edition updates as final scores are confirmed.`);
     lines.push(...finals.map(match=>match.line));
-    if(finals.length<fixtures.length)lines.push('Some matchups are still awaiting verified final scoring; this edition covers confirmed results only.');
+    for(const f of pending)lines.push(`${editorialTeam(s,f.home)} vs ${editorialTeam(s,f.away)} · Awaiting verification`);
+    return {id:`recap-${week}`,kind,week,title:pending.length?`Week ${week}: Results Pending`:title,
+      lines,pendingMatchupIds,publishedAt:new Date().toISOString()};
   }else if(kind==='rankings'){
     const mean=v=>v.reduce((a,b)=>a+b,0)/Math.max(1,v.length);
     const calculate=(cutoff,projections)=>{
@@ -683,6 +691,24 @@ function easternEditorialNow(now=new Date()){
   const parts=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',weekday:'short',hour:'2-digit',hourCycle:'h23'}).formatToParts(now);
   const fields=Object.fromEntries(parts.map(p=>[p.type,p.value]));return {day:fields.weekday,hour:Number(fields.hour)};
 }
+function dueEditorialRecaps(s){
+  const editions=s.editorial||[];
+  const current=editorialWeek(s);
+  return Object.keys(s.frozenMatchupSchedule||{}).map(Number)
+    .filter(week=>Number.isInteger(week)&&week>=1&&week<=current)
+    .sort((a,b)=>b-a)
+    .filter(week=>{
+      if(!s.frozenMatchupSchedule[week].length)return false;
+      const old=editions.find(e=>e.id===`recap-${week}`);
+      if(old&&!old.pendingMatchupIds?.length)return false;
+      if(!old&&editions.filter(e=>e.week>week).length>=EDITORIAL_LIMIT)return false;
+      const pending=audibleCommentary.pendingRecapFixtures(s,week).map(f=>f.id);
+      const closed=s.postseasonNFLFinal?.[week]===true||(week<current&&s.weeklyLedger?.[week]);
+      if(pending.length&&!closed)return false;
+      return !old||pending.length!==old.pendingMatchupIds.length||
+        pending.some(id=>!old.pendingMatchupIds.includes(id));
+    });
+}
 let editorialBusy=false;
 async function publishEditorial(){
   if(editorialBusy)return;
@@ -692,19 +718,12 @@ async function publishEditorial(){
     const {day,hour}=easternEditorialNow();
     const scheduledKind=day==='Wed'&&hour>=9?'rankings':day==='Thu'&&hour>=9?'preview':day==='Sun'&&hour>=8?'outlook':null;
     const current=editorialWeek(preview);
-    const candidateWeeks=[current,Math.max(1,current-1)];
     // Upgrade already-published bland previews in place, preserving their IDs.
     // Existing Locker Room announcements are intentionally not duplicated.
     const stalePreview=(preview.editorial||[]).some(e=>
       (e.kind==='rankings'&&e.week===current&&!(e.commentaryVersion>=5))||(e.kind==='preview'&&!(e.commentaryVersion>=3))||(e.kind==='outlook'&&!(e.commentaryVersion>=4)));
 
-    const readyRecaps=candidateWeeks.filter(week=>{
-      const fixtures=preview.frozenMatchupSchedule?.[week]||[];
-      const ledger=preview.weeklyLedger?.[week]?.matchups||{};
-      return fixtures.length>0&&fixtures.every(f=>ledger[f.id]?.status==='final')&&
-        !(preview.editorial||[]).some(e=>e.id===`recap-${week}`);
-    });
-    if(!stalePreview&&!readyRecaps.length&&(!scheduledKind||(preview.editorial||[]).some(e=>e.id===`${scheduledKind}-${current}`)))return;
+    if(!stalePreview&&!dueEditorialRecaps(preview).length&&(!scheduledKind||(preview.editorial||[]).some(e=>e.id===`${scheduledKind}-${current}`)))return;
     await change((s,accounts)=>{
       s.editorial ||= [];
       for(let i=0;i<s.editorial.length;i++){
@@ -714,12 +733,14 @@ async function publishEditorial(){
         if(revised)s.editorial[i]={...revised,commentaryVersion:old.kind==='rankings'?5:old.kind==='outlook'?4:3,publishedAt:old.publishedAt,updatedAt:new Date().toISOString()};
       }
       const nowWeek=editorialWeek(s);
-      for(const week of [nowWeek,Math.max(1,nowWeek-1)]){
-        const fixtures=s.frozenMatchupSchedule?.[week]||[];
-        const ledger=s.weeklyLedger?.[week]?.matchups||{};
-        if(fixtures.length&&fixtures.every(f=>ledger[f.id]?.status==='final')&&!s.editorial.some(e=>e.id===`recap-${week}`)){
-          const edition=editorialEdition(s,'recap',week,accounts);
-          if(edition)s.editorial.unshift(edition);
+      for(const week of dueEditorialRecaps(s)){
+        const edition=editorialEdition(s,'recap',week,accounts);
+        const old=s.editorial.findIndex(e=>e.id===edition.id);
+        if(old>=0){
+          s.editorial[old]={...edition,publishedAt:s.editorial[old].publishedAt,updatedAt:edition.publishedAt};
+        }else{
+          const next=s.editorial.findIndex(e=>e.week<=week);
+          s.editorial.splice(next<0?s.editorial.length:next,0,edition);
         }
       }
       const {day:today,hour:currentHour}=easternEditorialNow();
@@ -728,7 +749,7 @@ async function publishEditorial(){
         const edition=editorialEdition(s,kind,nowWeek,accounts);
         if(edition)s.editorial.unshift(edition);
       }
-      s.editorial=s.editorial.slice(0,48);
+      s.editorial=s.editorial.slice(0,EDITORIAL_LIMIT);
       return {ok:true};
     });
   }catch(e){console.error('Editorial publish:',e.message);}
@@ -786,7 +807,10 @@ async function publishLockerBot(){
     // One-time deep-link verification after notification navigation fix.
     if(s.managers.some(m=>[m.team,m.name].some(v=>String(v||'').toLowerCase()==='extramediumsarge')))
       posts.push({key:'requested-deeplink-test-extramediumsarge-20261115',body:'🎙️ THE AUDIBLE | LOCKER ROOM CHECK: ExtraMediumSarge, if you tapped this notification and landed directly in the Locker Room, the play worked. If you had to fight through the entrance screen again, somebody on this roster is getting benched.'});
-    for(const edition of s.editorial||[])posts.push({key:`edition:${edition.id}`,body:botEditionText(edition)});
+    for(const edition of s.editorial||[]){
+      if(edition.kind==='recap'&&(edition.pendingMatchupIds?.length||edition.week<editorialWeek(s)-1))continue;
+      posts.push({key:`edition:${edition.id}`,body:botEditionText(edition)});
+    }
     for(const tx of s.transactions||[]){if(Date.parse(tx.at)<=since)continue;
       const body=botEventText(s,tx);if(body)posts.push({key:`event:${tx.id}`,body,mentions:tx.manager?[tx.manager]:[]});}
     // Verified live injury events, scoped to this league and deduplicated in PostgreSQL.
@@ -835,7 +859,7 @@ async function publishLockerBot(){
     }
   }catch(e){console.error('Locker Room bot:',e.message);}finally{botBusy=false;}
 }
-function safeState(s,accounts,user){return {...s,trades:tradeCentral.publicTrades(s,user.manager),editorial:(s.editorial||[]).slice(0,48),matchupSchedule:s.frozenMatchupSchedule||{},standings:leagueStandings(s,accounts),settings:settingsOf(s),managers:s.managers.map(m=>({...m,
+function safeState(s,accounts,user){return {...s,trades:tradeCentral.publicTrades(s,user.manager),editorial:(s.editorial||[]).slice(0,EDITORIAL_LIMIT),matchupSchedule:s.frozenMatchupSchedule||{},standings:leagueStandings(s,accounts),settings:settingsOf(s),managers:s.managers.map(m=>({...m,
   claimed:accounts.some(a=>a.manager===m.id),
   ...(user.commissioner?{registeredEmail:accounts.find(a=>a.manager===m.id)?.email||null}: {})})),draftPreferences:{[user.manager]:preferencesOf(s,user.manager)},
   viewer:{manager:user.manager,commissioner:user.commissioner,name:user.name}};}

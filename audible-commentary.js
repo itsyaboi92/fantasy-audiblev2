@@ -19,6 +19,15 @@ function verifiedFinal(m){
   return m?.status==='final'&&Number.isFinite(m.homeScore)&&Number.isFinite(m.awayScore);
 }
 
+function pendingRecapFixtures(s,week){
+  const fixtures=s.frozenMatchupSchedule?.[week]||[];
+  const ledger=s.weeklyLedger?.[week]?.matchups||{};
+  return fixtures.filter(fixture=>{
+    const match=ledger[fixture.id];
+    return !verifiedFinal(match)||match.home!==fixture.home||match.away!==fixture.away;
+  });
+}
+
 function finalGames(s){
   return Object.entries(s.weeklyLedger||{})
     .flatMap(([week,entry])=>Object.values(entry.matchups||{})
@@ -45,10 +54,8 @@ function matchupCommentary(s,week,games=finalGames(s)){
     }
   }
   const fixtures=s.frozenMatchupSchedule?.[week]||[];
-  const ledger=s.weeklyLedger?.[week]?.matchups||{};
   const complete=fixtures.length>1&&fixtures.length===weekly.length&&
-    fixtures.every(fixture=>verifiedFinal(ledger[fixture.id])&&
-      ledger[fixture.id].home===fixture.home&&ledger[fixture.id].away===fixture.away);
+    pendingRecapFixtures(s,week).length===0;
   const weeklyHigh=complete?Math.max(...weekly.flatMap(match=>[match.homeScore,match.awayScore])):null;
   const scores=complete?weekly.flatMap(match=>[match.homeScore,match.awayScore]):[];
   const best=score=>scores.filter(other=>other>score).length;
@@ -165,4 +172,4 @@ function finalPosts(s,since=-Infinity){
     .map(post=>({...post,body:('🏁 THE AUDIBLE | WEEK '+post.week+': '+post.line).slice(0,1000)}));
 }
 
-module.exports={eventText,finalPosts,matchupCommentary};
+module.exports={eventText,finalPosts,matchupCommentary,pendingRecapFixtures};
