@@ -14,7 +14,7 @@ async function run({mode='later',swap=true,ownerChanged=false,complete=true,bye=
  frozenMatchupSchedule:{9:[{}]},weeklyLedger:{9:{matchups:{m:{id:'m',home:'home',away:'away',status:'provisional',homeLineup:[entry],awayLineup:[{id:'x',name:'X',points:2,liveScoreStatus:'UPDATED'}]}}}}};
  let scoreCalls=0;
  const ctx={console:{warn(){},error(e){throw e},log(){}},process:{env:{}},Date,Number,String,Map,Object,
-  historicalPlayerStatus:{verifiedInactive:id=>inactive&&String(id)==='4574716'?{teamId:'14',points:0,status:'INACTIVE',source:'NFL release'}:null},
+  historicalPlayerStatus:{...require('./historical-player-status'),verifiedInactive:id=>inactive&&String(id)==='4574716'?{teamId:'14',points:0,status:'INACTIVE',source:'NFL release'}:null},
   scoringSyncBusy:false,ensureDraft:()=>({status:'completed'}),
   snapshot:async()=>({state}),liveNFL:{loadWeek:async()=>[{id:'g',status:'final',teams:[{id:14},{id:15}]}],
    TEAM_IDS:{PIT:'23',LAR:'14'},verifyTeamBye:async()=>byeProof,teamId:p=>p?.nflTeamId,fetchGame:async()=>({})},

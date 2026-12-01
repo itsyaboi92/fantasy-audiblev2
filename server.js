@@ -2276,10 +2276,7 @@ async function syncNFLScoring(){
   }catch(e){console.error('NFL scoring sync:',e.message);}
   finally{scoringSyncBusy=false;}
 }
-// Reconcile frozen weekly lineup snapshots, never today's lineup. Conservative:
-// only a matching ESPN athlete with a verified completed game is eligible.
-// Do not change injury-substitution credits, final results with unknown roster
-// identity, or weeks for which NFL box-score coverage is incomplete.
+// Reconcile frozen lineup scores against completed NFL games and dated availability evidence.
 let historyReconcileBusy=false;
 async function reconcileHistoricalMatchups(){
  if(historyReconcileBusy||scoringSyncBusy)return;historyReconcileBusy=true;
@@ -2296,6 +2293,7 @@ async function reconcileHistoricalMatchups(){
    const byTeam=new Map();for(const g of games)for(const t of g.teams)byTeam.set(String(t.id),g);
    const candidates=[];
    const possibleByes=[];
+   const unaffiliated=[];
    for(const m of snapshotMatches)for(const side of ['homeLineup','awayLineup'])for(const entry of m[side]||[]){
     // Only a previously recorded snapshot is eligible, not a reconstructed lineup.
     if(entry.scoringMode&&entry.scoringMode!=='later')continue;
@@ -2311,7 +2309,12 @@ async function reconcileHistoricalMatchups(){
     const team=String(entry.nflTeamId||liveNFL.teamId(athlete)||inactive?.teamId||'');
     // An evidence-backed released player receives zero; do not copy the
     // replacement kicker's stats or mistake absence for a team bye.
-    if(inactive){candidates.push({matchId:m.id,side,id:String(entry.id),team,pos:entry.pos,name:entry.name,inactive,athleteId:id});continue;}
+    const noTeam=historicalPlayerStatus.explicitlyUnaffiliated(entry);
+    if(inactive){candidates.push({matchId:m.id,side,id:String(entry.id),team,pos:entry.pos,name:entry.name,inactive,unaffiliated:noTeam,athleteId:id});continue;}
+    if(!entry.scoringMode&&noTeam){
+      unaffiliated.push({matchId:m.id,side,id:String(entry.id),athleteId:id,name:entry.name,pos:entry.pos,points:entry.points});
+      continue;
+    }
     const game=byTeam.get(team);
     if(!game){
       // A team absent from a complete, final weekly NFL schedule has a bye.
@@ -2337,12 +2340,38 @@ async function reconcileHistoricalMatchups(){
    // D/ST-only games MUST be fetched too: defenseStore.ingest needs the final
    // box score to persist defensive stats before get() can verify the D/ST.
    const box=new Map();
-   for(const game of [...new Map(candidates.filter(c=>!c.bye&&!c.inactive&&c.game).map(c=>[c.game.id,c.game])).values()]){
+   const requiredGames=unaffiliated.length?games:[...new Map(candidates.filter(c=>!c.bye&&!c.inactive&&c.game).map(c=>[c.game.id,c.game])).values()];
+   for(const game of requiredGames){
     try{const summary=await liveNFL.fetchGame(game.id);box.set(String(game.id),summary);await defenseStore.ingest(pool,season,game,summary);}
     catch(e){console.warn('Historical reconciliation game:',game.id,e.message);}
    }
    try{await fantasyDST.ingestWeek(pool,defenseStore,season,week,games);}catch(e){console.warn('Historical D/ST feed:',week,e.message);}
    const updates=[];
+   if(unaffiliated.length){
+    // ESPN team 0 can be stale after a signing. Check the entire frozen
+    // week's player statistics and plays before certifying a free-agent zero.
+    const coverage=games.map(game=>{
+      const summary=box.get(String(game.id));
+      if(!summary)return {game};
+      const stats=liveNFL.playerStats(summary);
+      const plays=eventLedger.ledger(summary);
+      const complete=plays.length>0&&game.teams.every(t=>
+        summary.boxscore?.players?.some(group=>String(group.team?.id)===String(t.id)&&group.statistics?.length));
+      return {game,stats,plays,complete};
+    });
+    for(const player of unaffiliated){
+      const gamesPlayed=coverage.filter(({stats,plays})=>stats?.has(player.athleteId)||
+        plays?.some(play=>play.events.some(event=>event.athleteId===player.athleteId)));
+      if(gamesPlayed.length===1){
+        const {game,stats}=gamesPlayed[0];
+        const team=stats.get(player.athleteId)?.teamId;
+        if(game.teams.some(t=>String(t.id)===team))candidates.push({...player,game,team});
+      }else if(!gamesPlayed.length&&player.points===0&&games.length>=10&&coverage.every(g=>g.complete)){
+        updates.push({...player,points:0,unaffiliated:true});
+      }
+    }
+   }
+   let availability;
    for(const c of candidates){
     if(c.bye){updates.push({...c,points:0,bye:true});continue;}
     if(c.inactive){updates.push({...c,points:0,inactive:true});continue;}
@@ -2370,9 +2399,13 @@ async function reconcileHistoricalMatchups(){
       const inactiveGroups=Array.isArray(summary.inactives)?summary.inactives:[];
       const inactive=inactiveGroups.some(group=>String(group.team?.id||'')===c.team&&
         Array.isArray(group.athletes)&&group.athletes.some(a=>String(a.athlete?.id||a.id||'')===c.athleteId));
-      if(inactive&&saved&&!saved.scoringMode&&saved.points===0&&(!result||result.points===0)){
-        updates.push({...c,points:0,inactive:{source:'ESPN game '+c.game.id+' explicit inactive list'}});
-        continue;
+      if(saved&&!saved.scoringMode&&saved.points===0&&(!result||result.points===0)){
+        let proof=inactive?{source:'ESPN game '+c.game.id+' explicit inactive list'}:null;
+        if(!proof&&!result?.hasEvidence&&c.game.teams.some(t=>t.name)){
+          availability ||= await historicalPlayerStatus.loadNFLAvailability(season,week);
+          proof=historicalPlayerStatus.verifiedGameAbsence(c,season,week,availability);
+        }
+        if(proof){updates.push({...c,points:0,inactive:proof});continue;}
       }
     }
     if(!result||!result.complete||!Number.isFinite(result.points))continue;
@@ -2388,13 +2421,14 @@ async function reconcileHistoricalMatchups(){
      // Candidate selection already checked a persisted later-kickoff swap.
      // Never reconstruct or mutate a historical lineup from today's roster.
      entry.points=u.points;
-     entry.liveScoreStatus=u.bye?'BYE':u.inactive?'INACTIVE':'UPDATED';
+     entry.liveScoreStatus=u.bye?'BYE':u.unaffiliated?'NO_NFL_TEAM':u.inactive?'INACTIVE':'UPDATED';
      if(u.finalDSTSnapshot){
        entry.finalScoreSource='FROZEN_DST_SNAPSHOT';
        entry.finalScoreGameId=String(u.game.id);
        entry.finalScoreConfirmedAt=new Date().toISOString();
      }
      if(u.inactive){entry.inactiveVerified=true;entry.inactiveEvidence=u.inactive.source;entry.nflTeamId=u.team;}
+     if(u.unaffiliated)entry.finalScoreSource=u.inactive?'OFFICIAL_ROSTER_TRANSACTION':'ESPN_FREE_AGENT_AND_WEEKLY_GAME_COVERAGE';
      if(u.bye)entry.byeVerified=true;
      else entry.byeVerified=false;
      entry.reconciledAt=new Date().toISOString();
@@ -2417,12 +2451,12 @@ async function reconcileHistoricalMatchups(){
          Number(x.week)===week&&x.mode==='later'&&String(x.replacementId)===String(p.id)&&
          String(x.manager)===String(match[home.includes(p)?'home':'away'])))) ||
        !(p.liveScoreStatus==='UPDATED'||p.liveScoreStatus==='BYE'&&p.byeVerified===true&&p.points===0||
-       p.liveScoreStatus==='INACTIVE'&&p.inactiveVerified===true&&p.points===0) ||
+       p.liveScoreStatus==='INACTIVE'&&p.inactiveVerified===true&&p.points===0||
+       p.liveScoreStatus==='NO_NFL_TEAM'&&p.points===0&&
+         (p.inactiveVerified===true||p.finalScoreSource==='ESPN_FREE_AGENT_AND_WEEKLY_GAME_COVERAGE')) ||
        !Number.isFinite(p.points));
      if(!weekGamesFinal){
       match.warning='Verification blocked: NFL games are not all final.';
-     }else if(!lineup.length){
-      match.warning='Verification blocked: no historical starters recorded.';
      }else if(unresolved.length){
       match.warning='Verification blocked: '+unresolved.slice(0,8).map(p=>
        String(p.name||p.id)+' ('+String(p.liveScoreStatus||'NO_VERIFICATION')+
@@ -2526,6 +2560,10 @@ async function faSyncRosterStatuses(){
         const watched=/puka|nacua/i.test(String(p.name||p.fullName||''));
         if(!current){coverage.missing++;if(watched)coverage.watched.push({id:String(p.espnId),reason:'MISSING_FROM_WEEKLY_FEED',stored:p.injuryStatus||'UNKNOWN'});continue;}
         coverage.matched++;
+        if(Number(s.week)===week&&(!s.scheduleSeason||Number(s.scheduleSeason)===season)&&current.teamId!==null){
+          if(current.teamId==='0')p.nflFreeAgentWeek=week;
+          else delete p.nflFreeAgentWeek;
+        }
         const incoming=String(current.injuryStatus||'UNKNOWN').trim().toUpperCase();
         const prior=String(p.injuryStatus||'UNKNOWN').trim().toUpperCase();
         if(incoming==='UNKNOWN'||incoming==='UNAVAILABLE'||!incoming){

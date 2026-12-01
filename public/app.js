@@ -992,7 +992,7 @@ function matchupActualPoints(p,week){
   return Number(p.scoringMode==='handcuff'?(p.credited??0):p.points)||0;
 }
 function matchupPlayerCell(x){
-  if(!x)return '<span class="muted">Open slot</span>';
+  if(!x)return '<span class="muted">Open slot</span><strong>0.0 <span class="muted small">pts</span></strong>';
   const playerId=String(x.id||'');
   const rawEspnId=String(x.espnId||playerId.replace(/^espn-/,''));
   const isDefense=String(x.position||x.pos||'').toUpperCase()==='D/ST'||/\bD\/ST\b/i.test(String(x.name||''));
@@ -1009,6 +1009,11 @@ function matchupPlayerCell(x){
   const resolvedEspnId=String(defenseDirectoryPlayer?.id||directoryPlayer?.id||rawEspnId);
   const clickable=!!resolvedEspnId&&(!!defenseDirectoryPlayer||!!directoryPlayer||isDefense||/^\d{1,12}$/.test(resolvedEspnId));
   const name=clickable?`<button class="fa-match-player-link" onclick='openMatchupGameStats(${jsAttr(resolvedEspnId)})'>${nflPlayerName(x)}</button>`:`<b>${nflPlayerName(x)}</b>`;
+  if(x._frozenWeek&&x.points===0&&(x.inactiveVerified===true||x.liveScoreStatus==='NO_NFL_TEAM')){
+    const label=x.liveScoreStatus==='NO_NFL_TEAM'?'NFL free agent':'Inactive for this game';
+    return `<div class="fa-match-player-title">${name}</div><div class="muted small">${label}</div>
+      <strong>0.0 <span class="muted small">pts</span></strong>`;
+  }
   const {game,loaded,verified}=nflPlayerGame(x);
   const injury=String(verified?.injuryStatus||directoryPlayer?.injuryStatus||x.injuryStatus||'').toUpperCase();
   const designation=({QUESTIONABLE:'Q',DOUBTFUL:'D',OUT:'O',INJURED_RESERVE:'IR',INJURY_RESERVE:'IR',IR:'IR',PROBABLE:'P'})[injury]||'';
@@ -1317,7 +1322,10 @@ function matchupView(){
   const rightPlayers=isCurrent?matchupStarters(game.away):
     historical&&recorded?.awayLineup?lineupBySlot(recorded.awayLineup.map(p=>({...p,_frozenWeek:week}))):
     week>current?futurePreview(matchupStarters(game.away)):[];
-  const cells=STARTER_ORDER.map((slot,i)=>`<div class="fa-match-row"><div class="fa-player">${leftPlayers[i]?(week>current?`<b>${nflPlayerName(leftPlayers[i])}</b><div class="muted small">Projected starter · 0.0 actual</div>`:matchupPlayerCell(leftPlayers[i])):'<span class="muted">Open slot</span>'}</div><div class="fa-position">${slot}</div><div class="fa-player fa-right">${rightPlayers[i]?(week>current?`<b>${nflPlayerName(rightPlayers[i])}</b><div class="muted small">Projected starter · 0.0 actual</div>`:matchupPlayerCell(rightPlayers[i])):'<span class="muted">Open slot</span>'}</div></div>`).join('');
+  const renderStarter=player=>player&&week>current
+    ?`<b>${nflPlayerName(player)}</b><div class="muted small">Projected starter · 0.0 actual</div>`
+    :matchupPlayerCell(player);
+  const cells=STARTER_ORDER.map((slot,i)=>`<div class="fa-match-row"><div class="fa-player">${renderStarter(leftPlayers[i])}</div><div class="fa-position">${slot}</div><div class="fa-player fa-right">${renderStarter(rightPlayers[i])}</div></div>`).join('');
   const status=recorded?.status==='final'?'Final':week>current?'Upcoming':week<current?'Past week · provisional':(Object.values(nflMatchupCache[(Number(state.nflDirectorySync?.season||new Date().getFullYear()))+':'+week]?.data?.teams||{}).some(g=>g.status==='playing')?'Live / provisional':'Upcoming / awaiting kickoff');
   const total=(id,side)=>recorded?.status==='final'?fmt(Number(recorded[side+'Score'])||0):
     recorded?fmt((side==='home'?leftPlayers:rightPlayers).reduce((sum,p)=>sum+matchupActualPoints(p,week),0)):

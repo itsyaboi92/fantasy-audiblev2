@@ -8,7 +8,13 @@ function currentWeekScore(p,week){
   return Number(p.scoringMode==='handcuff'?(p.credited??0):p.points)||0;
 }
 function ledgerScore(p,week){return currentWeekScore(p,week);}
-function ledgerLineup(s,id,week){return s.players.filter(p=>p.owner===id&&!['BENCH','IR'].includes(p.slot)).map(p=>({id:p.id,name:p.name,team:p.team,pos:p.pos,slot:p.slot,status:p.status,points:ledgerScore(p,week),espnId:p.espnId||null,nflTeamId:p.nflTeamId||null,scoringMode:p.scoringMode||null,liveScoreStatus:p.liveScoreStatus||null}));}
+function ledgerLineup(s,id,week){
+  return s.players.filter(p=>p.owner===id&&p.slot&&!['BENCH','IR'].includes(p.slot)).map(p=>({
+    id:p.id,name:p.name,team:p.team,pos:p.pos,slot:p.slot,status:p.status,points:ledgerScore(p,week),
+    espnId:p.espnId||null,nflTeamId:p.nflTeamId??null,scoringMode:p.scoringMode||null,liveScoreStatus:p.liveScoreStatus||null,
+    ...(p.nflFreeAgentWeek===week?{nflFreeAgent:true}:{})
+  }));
+}
 function ledgerTotal(lineup){return Math.round(lineup.reduce((n,p)=>n+p.points,0)*100)/100;}
 function createLeagueLedger(){
 function updateWeeklyLedger(s,accounts,week,games,failures){
