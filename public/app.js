@@ -695,7 +695,7 @@ function ensureLineupDraft(mine){
   }
 }
 function updateLineupSelection(key,value){
-  if(!lineupDraft)return;
+  if(!lineupDraft||lineupSaving)return;
   const id=value||null;
   if(id){
     for(const other of Object.keys(lineupDraft)){
@@ -707,15 +707,34 @@ function updateLineupSelection(key,value){
   render();
 }
 function discardLineupChanges(){
+  if(lineupSaving)return;
   lineupDraft=null;lineupDirty=false;render();
 }
 async function saveLineup(){
   if(!lineupDraft||lineupSaving)return;
   lineupSaving=true;
+  render();
   try{
-    await apiPost('/api/lineup/save',{lineup:lineupDraft});
+    const submitted={...lineupDraft};
+    const submittedWeek=Number(state.week);
+    await apiPost('/api/lineup/save',{lineup:submitted});
+    const response=await fetch('/api/state',{headers:{Authorization:'Bearer '+token},cache:'no-store'});
+    if(!response.ok)throw Error('Save submitted, but confirmation failed. Retry or refresh.');
+    const confirmed=await response.json();
+    if(Number(confirmed.week)!==submittedWeek)throw Error('NFL week changed during save. Refresh before editing.');
+    const actual=currentLineup(confirmed.players.filter(p=>p.owner===manager));
+    const groups=Object.keys(submitted).reduce((out,key)=>{
+      const position=key.split(':')[0];
+      (out[position]||=[]).push(key);return out;
+    },{});
+    const matches=Object.values(groups).every(keys=>
+      JSON.stringify(keys.map(k=>String(submitted[k]??'')).sort())===
+      JSON.stringify(keys.map(k=>String(actual[k]??'')).sort()));
+    if(!matches)throw Error('Server lineup does not match your selection. Changes retained; retry save.');
+    state=confirmed;
+    lineupDraft=actual;
     lineupDirty=false;
-    lineupDraftSignature=JSON.stringify(lineupDraft);
+    lineupDraftSignature=JSON.stringify(actual);
     toast('Starting lineup saved');
   }catch(e){toast(e.message);}
   finally{lineupSaving=false;render();}
@@ -885,7 +904,7 @@ function lineupManager(mine){
       !assignedElsewhere.has(String(p.id))&&
       (position==='FLEX'?['RB','WR','TE'].includes(p.pos):p.pos===position));
     return `<div class="row"><div><b>${esc(position)} ${index+1}</b>${selected?rosterMatchupDetails(mine.find(p=>String(p.id)===String(selected))||{}):''}</div>
-      <select style="max-width:70%;min-width:170px" onchange="updateLineupSelection(${jsAttr(key)},this.value)">
+      <select style="max-width:70%;min-width:170px" onchange="updateLineupSelection(${jsAttr(key)},this.value)" ${lineupSaving?'disabled':''}>
         <option value="" ${!selected?'selected':''}>Empty starting slot</option>
         ${choices.map(p=>`<option value="${esc(p.id)}" ${selected===p.id?'selected':''}>
           ${esc(lineupChoiceLabel(p))}</option>`).join('')}
@@ -1868,6 +1887,7 @@ async function tradeCounter(id){
   catch(e){toast(e.message);}
 }
 function changeTab(next){
+  if(tab==='My Team'&&next!=='My Team'&&lineupSaving)return;
   if(tab==='My Team'&&next!=='My Team'&&lineupDirty){
     if(!confirm('You have unsaved lineup changes. Leave My Team without saving?'))return;
     lineupDraft=null;
