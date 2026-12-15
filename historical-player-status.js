@@ -30,7 +30,7 @@ const plainText=html=>html.replace(/<[^>]*>/g,' ')
 function parseSundayInactives(html,week){
   if(!new RegExp(`<title[^>]*>NFL Week ${week} inactives:`,'i').test(html))return new Map();
   const teams=new Map();
-  for(const [,heading,list] of html.matchAll(/<h3[^>]*>(.*?)<\/h3>\s*<ul[^>]*>([\s\S]*?)<\/ul>/gi)){
+  for(const [,,heading,list] of html.matchAll(/<h([2-6])\b[^>]*>((?:[^<]|<(?!\/?h[1-6]\b))*)<\/h\1>\s*<ul\b[^>]*>([\s\S]*?)<\/ul>/gi)){
     const names=new Set();
     for(const [,row] of list.matchAll(/<li[^>]*>([\s\S]*?)<\/li>/gi)){
       const player=plainText(row).match(/^[A-Z0-9/]{1,5}\s+([^()]+)$/);

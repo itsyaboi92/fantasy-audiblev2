@@ -22,7 +22,7 @@ async function run({mode='later',swap=true,ownerChanged=false,complete=true,bye=
   fantasyDST:{ingestWeek:async()=>{}},
   pool:{},settingsOf:()=>({scoring:{}}),
   authoritativeGameScore:()=>{scoreCalls++;return {points:11,complete}},
-  change:async fn=>fn(state,[]),ledgerTotal:xs=>xs.reduce((a,p)=>a+p.points,0)};
+  change:async fn=>fn(state,[]),refreshEditorialRecaps(){},ledgerTotal:xs=>xs.reduce((a,p)=>a+p.points,0)};
  vm.createContext(ctx);
  vm.runInContext(fn,ctx);
  await vm.runInContext('reconcileHistoricalMatchups()',ctx);

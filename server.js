@@ -709,6 +709,20 @@ function dueEditorialRecaps(s){
         pending.some(id=>!old.pendingMatchupIds.includes(id));
     });
 }
+function refreshEditorialRecaps(s,accounts){
+  for(const week of dueEditorialRecaps(s)){
+    const edition=editorialEdition(s,'recap',week,accounts);
+    s.editorial ||= [];
+    const old=s.editorial.findIndex(e=>e.id===edition.id);
+    if(old>=0){
+      s.editorial[old]={...edition,publishedAt:s.editorial[old].publishedAt,updatedAt:edition.publishedAt};
+    }else{
+      const next=s.editorial.findIndex(e=>e.week<=week);
+      s.editorial.splice(next<0?s.editorial.length:next,0,edition);
+    }
+  }
+  if(s.editorial?.length>EDITORIAL_LIMIT)s.editorial.length=EDITORIAL_LIMIT;
+}
 let editorialBusy=false;
 async function publishEditorial(){
   if(editorialBusy)return;
@@ -733,16 +747,7 @@ async function publishEditorial(){
         if(revised)s.editorial[i]={...revised,commentaryVersion:old.kind==='rankings'?5:old.kind==='outlook'?4:3,publishedAt:old.publishedAt,updatedAt:new Date().toISOString()};
       }
       const nowWeek=editorialWeek(s);
-      for(const week of dueEditorialRecaps(s)){
-        const edition=editorialEdition(s,'recap',week,accounts);
-        const old=s.editorial.findIndex(e=>e.id===edition.id);
-        if(old>=0){
-          s.editorial[old]={...edition,publishedAt:s.editorial[old].publishedAt,updatedAt:edition.publishedAt};
-        }else{
-          const next=s.editorial.findIndex(e=>e.week<=week);
-          s.editorial.splice(next<0?s.editorial.length:next,0,edition);
-        }
-      }
+      refreshEditorialRecaps(s,accounts);
       const {day:today,hour:currentHour}=easternEditorialNow();
       const kind=today==='Wed'&&currentHour>=9?'rankings':today==='Thu'&&currentHour>=9?'preview':today==='Sun'&&currentHour>=8?'outlook':null;
       if(kind&&!s.editorial.some(e=>e.id===`${kind}-${nowWeek}`)){
@@ -2271,6 +2276,7 @@ async function syncNFLScoring(){
         audit(s,'NFL_WEEK_ADVANCED',null,'Week '+week+' completed; Week '+nextWeek+' lineups opened');
       }
       s.nflSync={season,week,at:new Date().toISOString(),games:games.map(g=>({id:g.id,status:g.status,kickoff:g.kickoff,teams:g.teams})),failures,updatedPlayers:changed,warning:'Hybrid event/box-score scoring: category-level box-score fallback; event-specific distances and returns retained. Check liveScoreStatus for provisional results.'};
+      refreshEditorialRecaps(s,accounts);
       return {ok:true};
     });
   }catch(e){console.error('NFL scoring sync:',e.message);}
@@ -2473,6 +2479,7 @@ async function reconcileHistoricalMatchups(){
      if(match.status!=='final')console.log('Historical matchup pending:',week,match.id,match.warning);
      match.updatedAt=new Date().toISOString();
     }
+    refreshEditorialRecaps(s,accounts);
     return {ok:true};
    });
   }

@@ -4,6 +4,7 @@ const fs=require('node:fs');
 const test=require('node:test');
 const vm=require('node:vm');
 const availability=require('./historical-player-status');
+const audibleCommentary=require('./audible-commentary');
 const {ledgerLineup,ledgerTotal,updateWeeklyLedger}=require('./league-ledger');
 
 const article='<title>NFL Week 12 inactives: Sunday</title><h3>49ERS</h3><ul>'+
@@ -32,19 +33,36 @@ test('NFL availability is scoped to the player, club, week and final game',()=>{
   assert.equal(availability.parseInjuryReport(report,2026,13).size,0);
 });
 
+test('Sunday inactives support different club heading levels and curly apostrophes',()=>{
+  const html=`<title>NFL Week 14 inactives: Sunday</title>
+    <h2>EARLY GAMES</h2><div>Bears at Dolphins</div>
+    <h2><span>BEARS</span></h2><ul><li>RB D’Andre Swift</li></ul>
+    <h3>DOLPHINS</h3><ul><li>RB Ollie Gordon II</li></ul>`;
+  const sunday=availability.parseSundayInactives(html,14);
+  const source='NFL Sunday inactives';
+  const swift={name:"D'Andre Swift",team:'3',athleteId:'4259545',game:{
+    status:'final',kickoff:'2026-12-13T18:00Z',teams:[{id:'3',name:'Bears'},{id:'15',name:'Dolphins'}]
+  }};
+  assert.equal(availability.verifiedGameAbsence(swift,2026,14,{sunday,sundayURL:source,out:new Map()})?.source,source);
+  assert.deepEqual([...sunday.get('dolphins')],['olliegordonii']);
+  assert.equal(sunday.has('earlygamesbearsatdolphinsbears'),false);
+});
+
 const server=fs.readFileSync(__dirname+'/server.js','utf8');
+const editorial=server.slice(server.indexOf('const EDITORIAL_LIMIT='),server.indexOf('// v26: league-scoped Locker Room bot'));
 const reconcile=server.slice(server.indexOf('let historyReconcileBusy=false;'),server.indexOf('const playerHistoryCache='));
 const freeAgent={id:'espn-777',espnId:'777',name:'Free Agent',pos:'K',nflTeamId:0,points:0};
 const inactive={id:'espn-4361741',espnId:'4361741',name:'Brock Purdy',pos:'QB',nflTeamId:25,points:0};
 
 async function reconcileLineup(homeLineup,{played=false,incomplete=false,scoringEvidence=false,awayLineup=[]}={}){
   const match={id:'m',home:'home',away:'away',homeLineup,awayLineup,status:'provisional'};
-  const state={scheduleSeason:2026,players:[],frozenMatchupSchedule:{12:[match]},weeklyLedger:{12:{matchups:{m:match}}}};
+  const state={week:12,scheduleSeason:2026,players:[],managers:[{id:'home',team:'Home'},{id:'away',team:'Away'}],
+    postseasonNFLFinal:{12:true},frozenMatchupSchedule:{12:[match]},weeklyLedger:{12:{matchups:{m:match}}}};
   const games=[game,...Array.from({length:9},(_,i)=>({...game,id:`g${i+1}`,
     teams:[{id:String(100+i*2),name:'A'},{id:String(101+i*2),name:'B'}]}))];
   const context=vm.createContext({
     console:{warn(){},error:err=>assert.fail(err),log(){}},
-    process:{env:{}},pool:{},scoringSyncBusy:false,ledgerTotal,
+    process:{env:{}},pool:{},scoringSyncBusy:false,ledgerTotal,audibleCommentary,
     ensureDraft:()=>({status:'completed'}),snapshot:async()=>({state}),
     liveNFL:{TEAM_IDS:{},teamId:()=>null,loadWeek:async()=>games,
       fetchGame:async(id)=>{
@@ -58,11 +76,13 @@ async function reconcileLineup(homeLineup,{played=false,incomplete=false,scoring
     eventLedger:{ledger:()=>[{events:[]}]},settingsOf:()=>({scoring:{}}),
     authoritativeGameScore:(_summary,p)=>p.espnId==='777'?{points:7,complete:true,hasEvidence:true}:
       {points:0,complete:false,hasEvidence:scoringEvidence},
-    change:async update=>update(state)
+    change:async update=>update(state,[])
   });
+  vm.runInContext(editorial,context);
+  context.refreshEditorialRecaps(state,[]);
   vm.runInContext(reconcile,context);
   await context.reconcileHistoricalMatchups();
-  return match;
+  return {...match,recap:state.editorial[0]};
 }
 
 test('frozen injury and free-agent zeroes finalize, and open slots require no evidence',async()=>{
@@ -71,6 +91,8 @@ test('frozen injury and free-agent zeroes finalize, and open slots require no ev
   assert.equal(match.homeLineup[0].liveScoreStatus,'INACTIVE');
   assert.equal(match.homeLineup[1].liveScoreStatus,'NO_NFL_TEAM');
   assert.equal(match.homeScore,0);
+  assert.equal(match.recap.title,'Week 12: The Final Whistle');
+  assert.equal(match.recap.pendingMatchupIds.length,0);
   assert.equal((await reconcileLineup([])).status,'final');
   assert.equal((await reconcileLineup([], {awayLineup:null})).status,'provisional');
 
