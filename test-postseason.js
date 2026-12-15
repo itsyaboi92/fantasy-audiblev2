@@ -156,13 +156,17 @@ test('six-team views show qualification, earned byes, both brackets and final pl
  vm.runInContext(extract('const postseasonFixtureLabels=','function chatComposerFocused()')+
   extract('function postseasonData()','function render()'),context);
  const run=code=>vm.runInContext(code,context);
- assert.match(run('postseasonView()'),/All six teams qualify.*Week 14 · Opening round.*Championship bracket.*Consolation bracket/);
+ const projection=run('postseasonView()');
+ assert.match(projection,/All six teams qualify/);
+ assert.match(projection,/Championship bracket.*Consolation bracket/);
+ assert.match(projection,/<svg class="fa-bracket-lines"/);
+ assert.match(projection,/fa-bracket-upper-final[^]*Championship bye[^]*Semifinal winner/);
  assert.equal(run("postseasonData().status.join(',')"),Array(6).fill('Clinched').join(','));
  const matchupHtml=run('matchupView()');
  const openingGames=run('sixTeamOpeningGames(postseasonData())');
  assert.match(matchupHtml,/Projected opening round.*Week 13 scoring is verified/);
  assert.ok(matchupHtml.includes(openingGames));
- assert.ok(run('postseasonView()').includes(openingGames));
+ assert.match(projection,/Opening matchup 1[^]*Team 1[^]*Team 6/);
  assert.doesNotMatch(matchupHtml,/fa-match-strip|fa-total/);
  postseason.start(s,accounts,verified);
  state.postseason=s.postseason;
@@ -173,12 +177,36 @@ test('six-team views show qualification, earned byes, both brackets and final pl
   assert.match(run('postseasonBye('+week+',state.postseason.consolationBye)'),/Consolation bye/);
  }
  assert.equal(run('postseasonBye(17,state.postseason.championshipBye)'), '');
- for(const week of [15,16,17,18]){
+ let html=run('postseasonView()');
+ assert.match(html,/id="fa-bracket-upper-pool"[^]*Team 1[^]*Final bye/);
+ assert.match(html,/id="fa-bracket-lower-pool"[^]*Team 4[^]*Final bye/);
+ assert.match(html,/id="fa-bracket-upper-final"[^]*Team 1[^]*Semifinal winner/);
+ assert.match(html,/openBracketMatchup\(15,0\)/);
+ const original=JSON.stringify(state);
+ run('postseasonView()');
+ assert.equal(JSON.stringify(state),original,'read-only display');
+ finish(s,15,()=>[100.25,75.5]);
+ postseason.advance(s,accounts,verified);
+ html=run('postseasonView()');
+ assert.match(html,/100\.25[^]*75\.5[^]*Leg 1 of 2 final/);
+ assert.match(html,/openBracketMatchup\(16,0\)/);
+ finish(s,16,()=>[75.5,100.25]);
+ const provisional=s.weeklyLedger[16].matchups['post-16-championship-semi-0'];
+ provisional.status='provisional';
+ assert.match(run('postseasonView()'),/175\.75[^]*Provisional/);
+ assert.equal(postseason.advance(s,accounts,verified),false);
+ assert.match(run('postseasonView()'),/id="fa-bracket-upper-final"[^]*Team 1[^]*Semifinal winner/);
+ provisional.status='final';
+ postseason.advance(s,accounts,verified);
+ assert.match(run('postseasonView()'),/Final · Higher seed advances/);
+ for(const week of [17,18]){
   finish(s,week,()=>[100,75]);
   postseason.advance(s,accounts,verified);
  }
- const html=run('postseasonView()');
- assert.match(html,/Official Bracket.*Championship semifinal.*Consolation semifinal.*Earned byes.*Final placements/);
+ html=run('postseasonView()');
+ assert.match(html,/Official Bracket[^]*Championship semifinal[^]*Consolation semifinal[^]*Final placements/);
+ assert.match(html,/200\.0[^]*150\.0/);
+ assert.match(html,/openBracketMatchup\(18,1\)/);
  for(const {place,manager} of s.postseason.finalPlacements){
   assert.ok(html.includes('<span>'+place+'</span><b>Team '+manager+'</b>'));
  }

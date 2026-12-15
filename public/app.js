@@ -1606,13 +1606,114 @@ function sixTeamOpeningGames(d){
  const seed=i=>'#'+(i+1)+' '+esc(d.rows[i].name);
  return projectedMatchup(seed(0),seed(5))+projectedMatchup(seed(1),seed(4))+projectedMatchup(seed(2),seed(3));
 }
+function sixTeamBracket(d){
+ const p=state.postseason?.locked?state.postseason:null;
+ const seeds=p?p.seeds:d.rows.map(r=>r.id);
+ const bySeed=id=>seeds.indexOf(id)+1;
+ const team=id=>m(id)?.team||String(id);
+ const scheduled=week=>state.matchupSchedule?.[week]||[];
+ const same=(f,g)=>g?.kind===f.kind&&((f.home===g.home&&f.away===g.away)||(f.home===g.away&&f.away===g.home));
+ const label=(id,fallback='TBD')=>id!=null
+  ?'<span class="fa-bracket-seed" aria-label="Seed '+bySeed(id)+'">#'+bySeed(id)+'</span><span>'+esc(team(id))+'</span>'
+  :'<span class="fa-bracket-placeholder">'+esc(fallback)+'</span>';
+ const pointLabel=n=>n===null?'—':Number(n).toFixed(2).replace(/0$/,'');
+ const scoreData=(f,weeks)=>{
+  if(!p||!f)return {scores:[null,null],status:p?'Pending':'Projected',target:null};
+  let seen=0,finals=0,totals=[0,0],target=null;
+  for(const week of weeks){
+   const games=scheduled(week),index=games.findIndex(g=>same(f,g));
+   if(index<0)continue;
+   target={week,index};
+   const g=games[index],entry=state.weeklyLedger?.[week]?.matchups?.[g.id];
+   if(!entry||entry.home!==g.home||entry.away!==g.away||!['final','provisional'].includes(entry.status))continue;
+   const h=entry.homeScore,a=entry.awayScore;
+   if(!Number.isFinite(h)||!Number.isFinite(a))continue;
+   seen++;if(entry.status==='final')finals++;
+   const scores=g.home===f.home?[h,a]:[a,h];
+   scores.forEach((n,i)=>totals[i]+=Math.round(n*100));
+  }
+  const status=finals===weeks.length?'Final':seen>finals?'Provisional':finals?'Leg '+finals+' of '+weeks.length+' final':'Scheduled';
+  return {scores:seen?totals.map(n=>n/100):[null,null],status,target};
+ };
+ const opening=p?(p.opening||scheduled(14).filter(g=>g.kind==='opening')):seeds.slice(0,3).map((id,i)=>({home:id,away:seeds[5-i],kind:'opening'}));
+ const semi=(lane)=>p?.semifinals?.find(x=>x.kind===lane+'-semi');
+ const final=(lane)=>p?.finals?.find(x=>x.kind===lane+'-final');
+ const champ=semi('championship'),con=semi('consolation');
+ const champFinal=final('championship'),conFinal=final('consolation');
+ const championshipEntrants=new Set([p?.championshipBye,champ?.home,champ?.away].filter(x=>x!=null));
+ const bracketCard=(key,title,f,weeks,[left,right],advanced,tone,endNote='',waitingHome=null)=>{
+  const info=scoreData(f,weeks);
+  const row=(id,hint,n)=>'<span class="fa-bracket-team'+(id!=null&&id===advanced?' is-advanced':'')+'">'+label(id,hint)+
+    (n===null?'':'<strong class="fa-bracket-points">'+pointLabel(n)+'</strong>')+'</span>';
+  const content='<span class="fa-bracket-match-title">'+esc(title)+'</span>'+
+    row(f?.home??waitingHome,left,info.scores[0])+row(f?.away,right,info.scores[1])+
+    '<span class="fa-bracket-match-foot">'+esc(endNote||info.status)+(info.target?' <span aria-hidden="true">↗</span>':'')+'</span>';
+  return info.target?'<button type="button" id="'+key+'" class="fa-bracket-match '+tone+'" onclick="openBracketMatchup('+info.target.week+','+info.target.index+')">'+content+'</button>':
+    '<div id="'+key+'" class="fa-bracket-match '+tone+'">'+content+'</div>';
+ };
+ const route=(key,lane,bye,sf,entry)=>'<section id="'+key+'" class="fa-bracket-route '+lane+'">'+
+  '<h3>'+entry+'</h3><div class="fa-bracket-route-row">'+label(bye,'Highest seed')+'<small>Final bye</small></div>'+
+  '<div class="fa-bracket-route-row">'+label(sf?.home,'Second seed')+'<small>Semifinal</small></div>'+
+  '<div class="fa-bracket-route-row">'+label(sf?.away,'Third seed')+'<small>Semifinal</small></div></section>';
+ const routeWinner=(last,bye)=>last?(last.home===bye?last.away:last.home):null;
+ const tie=(f,weeks,advanced)=>{
+  if(advanced==null)return '';
+  const s=scoreData(f,weeks);
+  return s.status==='Final'&&s.scores[0]===s.scores[1]?'Final · Higher seed advances':'';
+ };
+ const headings=['Opening round','Reseed','Semifinals','Finals'];
+ const championshipWinner=p?.championshipFinal?.champion;
+ const consolationWinner=p?.consolationChampion;
+ const placements=p?.finalPlacements?card('Final placements',p.finalPlacements.map(row=>
+  '<div class="row"><span>'+row.place+'</span><b>'+esc(team(row.manager))+'</b></div>').join('')):'';
+ const finish=(lane,position,sf,ff,bye,winner)=>{
+  const isTitle=lane==='championship',sfWinner=routeWinner(ff,bye);
+  const tieLabel=tie(ff,[17,18],winner);
+  const finalHint=isTitle?'Championship bye':'Consolation bye';
+  return route('fa-bracket-'+position+'-pool',lane,bye,sf,isTitle?'Opening winners':'Opening losers')+
+   bracketCard('fa-bracket-'+position+'-semi',(isTitle?'Championship':'Consolation')+' semifinal',sf,[15,16],['Second seed','Third seed'],sfWinner,lane,tie(sf,[15,16],sfWinner))+
+   bracketCard('fa-bracket-'+position+'-final',(isTitle?'Championship':'Consolation')+' final',ff,[17,18],[finalHint,'Semifinal winner'],winner,lane,tieLabel,bye);
+ };
+ return '<h1>Postseason · '+(p?'Official Bracket':'Projected Brackets')+'</h1><p>'+
+  (p?'Seeds locked after Week '+p.regularSeasonEnd+'.':'All six teams qualify. Seeds lock after Week 13.')+
+  ' Each side reseeds after the opening round.</p>'+
+  '<section class="fa-bracket-shell" aria-label="Six-team postseason bracket">'+
+  '<div class="fa-bracket-intro"><div><h2>Road to the title</h2><p>Two-week totals decide the semifinals and finals.</p></div>'+
+  '<div class="fa-bracket-legend"><span>● Championship bracket</span><span>● Consolation bracket</span></div></div>'+
+  '<nav class="fa-bracket-nav" aria-label="Jump to a round">'+headings.map((h,i)=>'<button type="button" onclick="jumpBracketRound('+i+')">'+h+'</button>').join('')+'</nav>'+
+  '<p class="fa-bracket-swipe">Swipe sideways to follow the bracket. Tap a scheduled matchup for details.</p>'+
+  '<div class="fa-bracket-scroll" id="fa-bracket-scroll" tabindex="0" role="region" aria-label="Scrollable bracket diagram">'+
+  '<div class="fa-bracket-inner"><div class="fa-bracket-headings">'+['Week 14','Earned byes','Weeks 15–16','Weeks 17–18'].map((w,i)=>
+   '<div id="fa-bracket-heading-'+i+'"><small>'+w+'</small><strong>'+headings[i]+'</strong></div>').join('')+'</div>'+
+  '<div class="fa-bracket-grid">'+
+  '<svg class="fa-bracket-lines" aria-hidden="true" viewBox="0 0 1000 528" preserveAspectRatio="none">'+
+  '<path class="opening" d="M235 132H245V396H235 M235 264H245"/>'+
+  '<path class="championship" d="M245 132H255 M490 159H500V198H510 M490 105H502V81H742V110H765 M745 198H754V151H765"/>'+
+  '<path class="consolation" d="M245 396H255 M490 423H500V462H510 M490 369H502V345H742V374H765 M745 462H754V415H765"/>'+
+  '</svg>'+
+  Array.from({length:3},(_,i)=>{
+   const f=opening[i],advanced=p?.phase&&p.phase!=='opening'&&f?[f.home,f.away].find(id=>championshipEntrants.has(id)):null;
+   return bracketCard('fa-bracket-open-'+i,'Opening matchup '+(i+1),f,[14],['TBD','TBD'],advanced,'opening',tie(f,[14],advanced));
+  }).join('')+
+  finish('championship','upper',champ,champFinal,p?.championshipBye,championshipWinner)+
+  finish('consolation','lower',con,conFinal,p?.consolationBye,consolationWinner)+
+  '</div></div></div><p class="fa-bracket-note">The highest original seed on each side gets a bye to the final. The championship semifinal loser finishes third; the consolation semifinal loser finishes sixth.</p></section>'+
+  placements+card(p?'Official seeds':'Projected seeds',seeds.map((id,i)=>'<div class="row"><b>#'+(i+1)+' '+esc(team(id))+'</b><span>Qualified</span></div>').join(''));
+}
+function jumpBracketRound(index){
+ const scroll=$('fa-bracket-scroll'),heading=$('fa-bracket-heading-'+index);
+ if(scroll&&heading)scroll.scrollLeft+=heading.getBoundingClientRect().left-scroll.getBoundingClientRect().left;
+}
+function openBracketMatchup(week,index){
+ const games=state?.matchupSchedule?.[week];
+ if(!games?.[index])return;
+ closeMatchupGameStats();tab='Matchup';matchupWeek=week;matchupIndex=index;render();
+ loadWeeklyDirectory();fetchNFLMatchups(week);
+}
 function postseasonView(){
+ if(state.postseason?.locked&&state.postseason.format==='six-team-reseeded')return sixTeamBracket();
  if(state.postseason?.locked){
   const p=state.postseason,team=id=>esc(m(id)?.team||id||'TBD');
-  const sixTeam=p.format==='six-team-reseeded';
-  const byes=sixTeam&&p.championshipBye?card('Earned byes · Weeks 15–16',
-   '<div class="row"><span>Championship</span><b>'+team(p.championshipBye)+'</b></div>'+
-   '<div class="row"><span>Consolation</span><b>'+team(p.consolationBye)+'</b></div>'):'';
   const placements=p.finalPlacements?card('Final placements',p.finalPlacements.map(row=>
    '<div class="row"><span>'+row.place+'</span><b>'+team(row.manager)+'</b></div>').join('')):'';
   const stage=week=>{
@@ -1625,31 +1726,17 @@ function postseasonView(){
     fixtures.length?fixtures.map(g=>'<div style="border:1px solid #4a607b;border-radius:8px;padding:10px;margin:8px 0">'+team(g.home)+'<div class="muted small">vs</div>'+team(g.away)+' <span class="muted small">('+esc(postseasonFixtureLabels[g.kind]||g.kind)+')</span></div>').join(''):'<p class="muted">Awaiting previous round</p>')+byeRow+aggregate+'</div>';
   };
   return '<h1>Postseason · Official Bracket</h1><p>Seeds locked after Week '+p.regularSeasonEnd+'. Phase: <b>'+esc(p.phase)+'</b></p>'+
-   card('Official seeds',p.seeds.map((id,i)=>'<div class="row"><b>#'+(i+1)+' '+team(id)+'</b><span>'+(sixTeam?'Qualified':i<p.qualifiers?'Championship':'Consolation')+'</span></div>').join(''))+
+   card('Official seeds',p.seeds.map((id,i)=>'<div class="row"><b>#'+(i+1)+' '+team(id)+'</b><span>'+(i<p.qualifiers?'Championship':'Consolation')+'</span></div>').join(''))+
    card('Postseason schedule','<div style="display:flex;flex-wrap:wrap;gap:10px">'+[14,15,16,17,18].filter(w=>w>p.regularSeasonEnd).map(stage).join('')+'</div>')+
-   byes+(placements||(p.championshipFinal?card('Final results','Champion: '+team(p.championshipFinal.champion)+' · Runner-up: '+team(p.championshipFinal.runnerUp)+' · Third: '+team(p.championshipFinal.third)):''))+
-   (!sixTeam&&p.consolationChampion?card('Consolation champion',team(p.consolationChampion)):'')+
+   (placements||(p.championshipFinal?card('Final results','Champion: '+team(p.championshipFinal.champion)+' · Runner-up: '+team(p.championshipFinal.runnerUp)+' · Third: '+team(p.championshipFinal.third)):''))+
+   (p.consolationChampion?card('Consolation champion',team(p.consolationChampion)):'')+
    '<p class="muted small">Future rounds remain hidden until all preceding NFL games and fantasy scores are verified.</p>';
  }
  const d=postseasonData();if(d.n<6)return '<h1>Postseason</h1>'+card('Bracket projections','Six registered teams are required.');
  const seed=i=>d.rows[i]?'#'+(i+1)+' '+esc(d.rows[i].name):'TBD';
 
  const stage=(title,body)=>'<div style="border:1px solid #394960;border-radius:12px;padding:12px;min-width:190px;flex:1"><b>'+title+'</b>'+body+'</div>';
- if(d.sixTeam){
-  const bracket=(title,finish)=>card(title,
-   stage('Weeks 15–16 · Semifinal',projectedMatchup('Second-highest seed','Lowest seed')+
-    '<p class="muted small">The highest original seed earns a bye. '+finish[0]+'</p>')+
-   stage('Weeks 17–18 · Final',projectedMatchup('Highest original seed','Semifinal winner')+
-    '<p class="muted small">'+finish[1]+'</p>'));
-  return '<h1>Postseason · Projected Brackets</h1><p>All six teams qualify. Seeds lock after Week 13.</p>'+
-   card('Week 14 · Opening round',sixTeamOpeningGames(d)+
-    '<p>Winners advance to the championship bracket. Losers enter the consolation bracket.</p>')+
-   '<p>Semifinals and finals use two-week aggregate scoring.</p>'+
-   bracket('Championship bracket',['The semifinal loser finishes third.','The finalists play for first and second.'])+
-   bracket('Consolation bracket',['The semifinal loser finishes sixth.','The finalists play for fourth and fifth.'])+
-   card('Projected seeds',d.rows.map((r,i)=>'<div class="row"><span>'+seed(i)+'</span><span class="muted small">'+
-    r.w+'-'+r.l+'-'+r.t+' · '+fmt(r.pf)+' PF</span></div>').join(''));
- }
+ if(d.sixTeam)return sixTeamBracket(d);
  const wild=d.slots===6;
  const round=wild?stage('Week 14 · Wild Card',projectedMatchup(seed(2),seed(5))+projectedMatchup(seed(3),seed(4))+'<p class="muted small">#1 and #2 byes</p>'):'';
  const semi=wild?projectedMatchup(seed(0),'Lowest Wild Card winner')+projectedMatchup(seed(1),'Highest Wild Card winner'):projectedMatchup(seed(0),seed(3))+projectedMatchup(seed(1),seed(2));
@@ -1726,8 +1813,12 @@ function render(){if(!state||!manager)return;if(!document.getElementById('fa-nfl
       `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}</select>
       <button onclick="act('/api/demo',{action:'points',player:$('pointPlayer').value,amount:3.5})">Add 3.5 points</button>
       <button onclick="resetSimulatedPoints()">Reset simulated points (upcoming game only)</button>`)}`;
+  const oldBracketScroll=$('fa-bracket-scroll'),oldBracketLeft=oldBracketScroll?.scrollLeft;
+  const oldBracketFocus=oldBracketScroll?.contains(document.activeElement)?document.activeElement?.id:null;
   $('app').innerHTML=`<div class="row"><span class="muted small">${esc(state.viewer.name)} · ${esc(myTeam.team)}</span>
     <div class="actions"><button onclick="renameTeam()">Rename Team</button><button onclick="logout()">Sign out</button></div></div>${content}`;
+  const newBracketScroll=$('fa-bracket-scroll');
+  if(newBracketScroll&&oldBracketLeft!=null){if(oldBracketFocus)$(oldBracketFocus)?.focus({preventScroll:true});newBracketScroll.scrollLeft=oldBracketLeft;}
   updateDraftClock();
   if(tab==='Locker Room'){const list=$('chatList');if(list)list.scrollTop=list.scrollHeight;}
 }
