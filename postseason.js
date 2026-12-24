@@ -36,6 +36,64 @@ function aggregateScore(fixture,first,second){
  const total=id=>(Math.round(scoreFor(first,id)*100)+Math.round(scoreFor(second,id)*100))/100;
  return {...fixture,homeScore:total(fixture.home),awayScore:total(fixture.away)};
 }
+// The ledger stores individual weeks. Derive both legs for display without
+// changing the inputs used to advance the bracket, rank teams or score players.
+function seriesScore(s,week,fixture){
+ week=Number(week);
+ const kind=fixture?.kind;
+ const firstWeek=['semi','championship-semi','consolation-semi'].includes(kind)?15:
+   ['final','third','championship-final','consolation-final'].includes(kind)?17:null;
+ if(!firstWeek||!(week===firstWeek||week===firstWeek+1))return null;
+ const leg=week-firstWeek+1;
+ const {id,home,away}=fixture;
+ const result={firstWeek,leg,homePrior:leg===1?0:null,awayPrior:leg===1?0:null,
+   homeWeek:null,awayWeek:null,homeScore:null,awayScore:null,status:'pending'};
+ if(!id||!home||!away||home===away)return result;
+ const readLeg=w=>{
+   const games=s.frozenMatchupSchedule?.[w];
+   if(!Array.isArray(games))return null;
+   const pair=games.filter(g=>g?.kind===kind&&
+     ((g.home===home&&g.away===away)||(g.home===away&&g.away===home)));
+   const f=pair[0];
+   if(pair.length!==1||!f.id||games.filter(g=>g?.id===f.id).length!==1)return null;
+   if(w===week&&(f.id!==id||f.home!==home||f.away!==away))return null;
+   const ledger=s.weeklyLedger?.[w];
+   // A newly scheduled leg has no weekly score yet. Never use this fallback
+   // for a missing first leg or a missing entry in an already populated week.
+   if(ledger!==undefined&&(!ledger?.matchups||typeof ledger.matchups!=='object'||Array.isArray(ledger.matchups)||
+      (ledger.week!==undefined&&Number(ledger.week)!==w)))return null;
+   if(w===week&&(ledger===undefined||Object.keys(ledger.matchups).length===0))
+     return {home,away,homeScore:0,awayScore:0,status:'provisional'};
+   const m=ledger?.matchups?.[f.id];
+   if(!m||m.home!==f.home||m.away!==f.away||(m.id!==undefined&&m.id!==f.id)||
+      (m.kind!==undefined&&m.kind!==kind)||!['final','provisional'].includes(m.status)||
+      !Number.isFinite(m.homeScore)||!Number.isFinite(m.awayScore))return null;
+   return m;
+ };
+ const current=readLeg(week);
+ if(current){
+   result.homeWeek=current.homeScore;
+   result.awayWeek=current.awayScore;
+ }
+ if(leg===2){
+   const prior=readLeg(firstWeek);
+   if(prior?.status!=='final')return result;
+   result.homePrior=prior.home===home?prior.homeScore:prior.awayScore;
+   result.awayPrior=prior.home===home?prior.awayScore:prior.homeScore;
+ }
+ if(!current)return result;
+ const carried={home,away,homeScore:result.homePrior,awayScore:result.awayPrior};
+ const {homeScore,awayScore}=aggregateScore(fixture,carried,current);
+ return {...result,homeScore,awayScore,status:current.status};
+}
+function scoreboardSchedule(s){
+ return Object.fromEntries(Object.entries(s.frozenMatchupSchedule||{}).map(([week,games])=>[
+   week,Array.isArray(games)?games.map(f=>{
+     const series=seriesScore(s,week,f);
+     return series?{...f,series}:{...f};
+   }):[]
+ ]));
+}
 function losers(matches,seed){return matches.map(m=>{const w=winner(m,seed);return w===m.home?m.away:m.home;});}
 function winners(matches,seed){return matches.map(m=>winner(m,seed));}
 function consolationFixtures(s,p,week){
@@ -245,4 +303,4 @@ function advance(s,accounts,verified){
  }
  return false;
 }
-module.exports={SIX_TEAM_FORMAT,endWeek,regularSeasonEnd,qualifiers,ranks,weekFinal,start,advance,winner,aggregateScore};
+module.exports={SIX_TEAM_FORMAT,endWeek,regularSeasonEnd,qualifiers,ranks,weekFinal,start,advance,winner,aggregateScore,seriesScore,scoreboardSchedule};

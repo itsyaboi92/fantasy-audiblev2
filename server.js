@@ -595,6 +595,16 @@ function editorialEdition(s,kind,week,accounts=[]){
       const h=editorialTeam(s,f.home),a=editorialTeam(s,f.away),hr=ranks.get(f.home),ar=ranks.get(f.away);
       const hp=teamProjection(f.home),ap=teamProjection(f.away);
       const notes=stakes[f.kind]?[stakes[f.kind]]:[],record=r=>r?`${r.wins}-${r.losses}${r.ties?'-'+r.ties:''}`:'unranked';
+      const series=postseason.seriesScore(s,week,f);
+      if(series?.leg===2){
+        if(series.status==='pending'){
+          lines.push(h+' vs '+a+' · Awaiting verification of the two-week total.');
+          continue;
+        }
+        notes.unshift('Week '+series.firstWeek+' carries forward with '+h+' at '+series.homePrior.toFixed(2)+' and '+a+' at '+series.awayPrior.toFixed(2)+'.');
+        hp.total+=series.homePrior;
+        ap.total+=series.awayPrior;
+      }
       if(hp.complete&&ap.complete){
         const diff=Math.abs(hp.total-ap.total),favorite=hp.total>=ap.total?h:a;
         notes.push(`Projected ${hp.total.toFixed(1)}–${ap.total.toFixed(1)}. ${diff<5?'This is a toss-up on paper.':diff<15?`${favorite} has the edge, but one big performance can flip it.`:`${favorite} is favored by ${diff.toFixed(1)} points. That's a target on their back.`}`);
@@ -621,7 +631,7 @@ function editorialEdition(s,kind,week,accounts=[]){
       if(playoff.length)notes.push(playoff.join(' '));
       const history=prior.flatMap(([,v])=>Object.values(v.matchups||{})).filter(m=>((m.home===f.home&&m.away===f.away)||(m.home===f.away&&m.away===f.home))&&m.status==='final');
       const last=history[history.length-1];
-      if(last?.winner)notes.push(`Last meeting: ${editorialTeam(s,last.winner)} won ${Number(last.homeScore).toFixed(1)}–${Number(last.awayScore).toFixed(1)}.`);
+      if(last?.winner&&series?.leg!==2)notes.push(`Last meeting: ${editorialTeam(s,last.winner)} won ${Number(last.homeScore).toFixed(1)}–${Number(last.awayScore).toFixed(1)}.`);
       const star=[hp.top&&{name:hp.top.p.name,points:hp.top.pts,owner:h},ap.top&&{name:ap.top.p.name,points:ap.top.pts,owner:a}].filter(Boolean).sort((x,y)=>y.points-x.points)[0];
       if(star)notes.push(`Player to watch: ${star.name} (${star.owner}), projected for ${star.points.toFixed(1)}.`);
       if(!notes.length)notes.push('Both managers have something to prove. The lineup decisions will do the talking.');
@@ -649,15 +659,31 @@ function editorialEdition(s,kind,week,accounts=[]){
     let reported=0,unreported=0;
     for(const f of fixtures){
       const h=editorialTeam(s,f.home),a=editorialTeam(s,f.away),m=ledger[f.id];
+      const series=postseason.seriesScore(s,week,f);
+      if(series?.status==='pending'){
+        lines.push(h+' vs '+a+' · Awaiting verification of the two-week total.');
+        continue;
+      }
       if(!m||!Number.isFinite(m.homeScore)||!Number.isFinite(m.awayScore)){
         unreported++;
         lines.push(`${h} vs ${a}: Live scoring hasn't reached this matchup yet. No score-based prediction until it does.`);
         continue;
       }
       reported++;
-      const hs=m.homeScore,as=m.awayScore,delta=Math.abs(hs-as),leader=hs>as?h:as>hs?a:null;
+      const hs=series?.homeScore??m.homeScore,as=series?.awayScore??m.awayScore;
+      const delta=Math.abs(hs-as),leader=hs>as?h:as>hs?a:null;
       const hp=projected(f.home),ap=projected(f.away);
-      const score=`${h} ${hs.toFixed(1)} – ${a} ${as.toFixed(1)}.`;
+      const precision=series?2:1;
+      const score=`${series?.leg===2?'Two-week total · ':''}${h} ${hs.toFixed(precision)} – ${a} ${as.toFixed(precision)}.`;
+      if(series){
+        hp.total+=series.homePrior;
+        ap.total+=series.awayPrior;
+        if(m.status==='final'){
+          if(series.leg===1)lines.push(score+' Points carry into Week '+(week+1)+'.');
+          else lines.push(score+' '+(leader?leader+' wins by '+delta.toFixed(2)+'.':'The higher seed wins the tiebreaker.'));
+          continue;
+        }
+      }
       if(m.status==='final'){
         lines.push(`${score} Final. ${leader?`${leader} wins by ${delta.toFixed(1)}.`:'The matchup finishes tied.'}`);
         continue;
@@ -668,7 +694,7 @@ function editorialEdition(s,kind,week,accounts=[]){
         const favorite=diff>0?h:diff<0?a:null;
         const projectedGap=Math.abs(diff);
         if(leader&&favorite&&leader!==favorite)
-          observations.push(`${leader} leads the live scoreboard, but ${favorite} entered with the higher full-lineup projection (${hp.total.toFixed(1)}–${ap.total.toFixed(1)}). That's a comeback storyline, not a settled result.`);
+          observations.push(`${leader} leads the live scoreboard, but ${favorite} entered with the higher projected score (${hp.total.toFixed(1)}–${ap.total.toFixed(1)}). That's a comeback storyline, not a settled result.`);
         else if(projectedGap<5)
           observations.push(`Pre-game projections were separated by just ${projectedGap.toFixed(1)} points. This matchup was built to be close.`);
         else
@@ -865,7 +891,7 @@ async function publishLockerBot(){
     }
   }catch(e){console.error('Locker Room bot:',e.message);}finally{botBusy=false;}
 }
-function safeState(s,accounts,user){return {...s,trades:tradeCentral.publicTrades(s,user.manager),editorial:(s.editorial||[]).slice(0,EDITORIAL_LIMIT),matchupSchedule:s.frozenMatchupSchedule||{},standings:leagueStandings(s,accounts),settings:settingsOf(s),managers:s.managers.map(m=>({...m,
+function safeState(s,accounts,user){return {...s,trades:tradeCentral.publicTrades(s,user.manager),editorial:(s.editorial||[]).slice(0,EDITORIAL_LIMIT),matchupSchedule:postseason.scoreboardSchedule(s),standings:leagueStandings(s,accounts),settings:settingsOf(s),managers:s.managers.map(m=>({...m,
   claimed:accounts.some(a=>a.manager===m.id),
   ...(user.commissioner?{registeredEmail:accounts.find(a=>a.manager===m.id)?.email||null}: {})})),draftPreferences:{[user.manager]:preferencesOf(s,user.manager)},
   viewer:{manager:user.manager,commissioner:user.commissioner,name:user.name}};}

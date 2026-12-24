@@ -1279,7 +1279,10 @@ function faNormalCdf(x){
   const cdf=1-density*(.319381530*t-.356563782*t*t+1.781477937*t**3-1.821255978*t**4+1.330274429*t**5);
   return x>=0?cdf:1-cdf;
 }
-function faMatchForecastView(leftPlayers,rightPlayers,week,recorded,ledgerHome,ledgerAway){
+function faMatchForecastView(leftPlayers,rightPlayers,week,recorded,ledgerHome,ledgerAway,series){
+  if(series?.status==='pending')return '';
+  if(series&&recorded?.status==='final')return ''; // Final weekly and round totals appear above.
+  const projectionLabel=series?.leg===2?'Projected total':series?'Week '+week+' projection':'Projected final';
   if(recorded?.status==='final'){
     const a=Number(recorded.homeScore)||0,b=Number(recorded.awayScore)||0;
     return `<div class="fa-forecast"><div class="fa-forecast-label">Final · ${fmt(a)} – ${fmt(b)}</div></div>`;
@@ -1309,8 +1312,8 @@ function faMatchForecastView(leftPlayers,rightPlayers,week,recorded,ledgerHome,l
     (modeledLead>0?1:modeledLead<0?0:0.5);
   const percent=variance===0?100*chance:Math.max(2,Math.min(98,100*chance));
   return `<div class="fa-forecast" aria-label="Estimated matchup favorability">
-    ${live?`<div class="fa-forecast-label" style="font-weight:700;margin-bottom:8px"><span>Live earned ${fmt(earnedA)}</span><span>${fmt(earnedB)} earned</span></div>`:''}
-    <div class="fa-forecast-label"><span>Projected final <b>${fmt(finalA)}</b></span><span><b>${fmt(finalB)}</b> ${unknown?'Known projected points':'Projected final'}</span></div>
+    ${live&&!series?`<div class="fa-forecast-label" style="font-weight:700;margin-bottom:8px"><span>Live earned ${fmt(earnedA)}</span><span>${fmt(earnedB)} earned</span></div>`:''}
+    <div class="fa-forecast-label"><span>${projectionLabel} <b>${fmt(finalA)}</b></span><span><b>${fmt(finalB)}</b> ${unknown?'Known projected points':projectionLabel}</span></div>
     <div class="fa-favor-track" ><div class="fa-favor-left" style="width:${percent.toFixed(2)}%"></div><div class="fa-favor-needle" style="left:${percent.toFixed(2)}%"></div></div>
     <div class="fa-forecast-label"><span>${Math.round(percent)}% favored</span><span>${Math.round(100-percent)}% favored</span></div>
   </div>`;
@@ -1332,6 +1335,35 @@ function postseasonBye(week,id){
 }
 function matchupWeekHeading(week){
   return `<h1>Week ${week} Matchups</h1><div class="fa-week" style="display:flex;justify-content:center;align-items:center;gap:12px;margin:18px auto 22px;width:100%;"><button onclick="setMatchupWeek(${week-1})" ${week===1?'disabled':''}>‹</button><label>NFL Week <select onchange="setMatchupWeek(this.value)">${Array.from({length:18},(_,i)=>`<option value="${i+1}" ${week===i+1?'selected':''}>${i+1}</option>`).join('')}</select></label><button onclick="setMatchupWeek(${week+1})" ${week===18?'disabled':''}>›</button></div>`;
+}
+// Series totals are derived from the two independent weekly ledgers by the
+// same scorer as the playoff bracket. Never add the first week to player rows.
+function playoffPoints(value){
+  return Number.isFinite(value)?value.toFixed(2):'—';
+}
+function playoffBreakdown(series){
+  if(!series)return '';
+  const {firstWeek,leg,status}=series;
+  if(status==='pending')return '<div class="fa-match-meta muted small">Two-week total awaiting verification</div>';
+  if(leg===1)return '<div class="fa-match-meta muted small">'+
+    (status==='final'?'Week '+firstWeek+' final · Points carry into Week '+(firstWeek+1):'Week 1 of 2 · Scores carry into Week '+(firstWeek+1))+'</div>';
+  const row=(label,h,a)=>`<div class="fa-leg"><span>${playoffPoints(h)}</span><span>${label}</span><span>${playoffPoints(a)}</span></div>`;
+  return `<div class="fa-series" aria-label="Two-week score breakdown">
+    ${row('Week '+firstWeek,series.homePrior,series.awayPrior)}
+    ${row('Week '+(firstWeek+1),series.homeWeek,series.awayWeek)}
+  </div>`;
+}
+function homeScoreCard(id){
+  const game=state.matchupSchedule?.[state.week]?.find(g=>g.home===id||g.away===id);
+  const series=game?.series;
+  if(!series)return card('Your score',`<div class="stat">${fmt(total(id))}</div>`);
+  const side=game.home===id?'home':'away';
+  const label=series.leg===2?'Your two-week score':'Your Week '+series.firstWeek+' score';
+  const detail=series.status==='pending'?'Awaiting score verification':series.leg===1?
+    'Points carry into Week '+(series.firstWeek+1):
+    'Week '+series.firstWeek+' · '+playoffPoints(series[side+'Prior'])+
+    '<br>Week '+(series.firstWeek+1)+' · '+playoffPoints(series[side+'Week']);
+  return card(label,`<div class="stat">${playoffPoints(series[side+'Score'])}</div><div class="muted small">${detail}</div>`);
 }
 function matchupView(){
   syncAutomaticMatchupWeek();
@@ -1377,18 +1409,24 @@ function matchupView(){
     ?`<b>${nflPlayerName(player)}</b><div class="muted small">Projected starter · 0.0 actual</div>`
     :matchupPlayerCell(player);
   const cells=STARTER_ORDER.map((slot,i)=>`<div class="fa-match-row"><div class="fa-player">${renderStarter(leftPlayers[i])}</div><div class="fa-position">${slot}</div><div class="fa-player fa-right">${renderStarter(rightPlayers[i])}</div></div>`).join('');
-  const total=(id,side)=>recorded?.status==='final'?fmt(Number(recorded[side+'Score'])||0):
-    recorded?fmt((side==='home'?leftPlayers:rightPlayers).reduce((sum,p)=>sum+matchupActualPoints(p,week),0)):
-    week>current?fmt(0):
-    isCurrent?fmt(matchupStarters(id).reduce((sum,p)=>sum+matchupActualPoints(p,week),0)):fmt(0);
-  // Do not use current-week scores or a different week's projections for a
-  // future matchup. A future forecast requires that week's own verified data.
-  const forecast=week>current
+  const series=game.series;
+  const points=(side,players)=>series?series[side+'Score']:
+    players.reduce((sum,p)=>sum+matchupActualPoints(p,week),0);
+  const home=points('home',leftPlayers),away=points('away',rightPlayers);
+  const display=(side,n)=>series?playoffPoints(n):recorded?.status==='final'?fmt(recorded[side+'Score']):fmt(n);
+  const seriesHeading=series?.leg===2?`<div class="fa-series-heading">${series.status==='final'?'Final · ':''}Two-week total</div>`:'';
+  const forecast=series?.status==='pending'?'':week>current
     ?'<div class="fa-forecast muted small">Future-week projections will appear when that week’s ESPN statistical projections are available.</div>'
     :historical&&recorded?.status!=='final'
     ?'<div class="fa-forecast muted small">Provisional scores · Awaiting verification</div>'
-    :faMatchForecastView(leftPlayers,rightPlayers,week,recorded,Number(total(game.home,'home')),Number(total(game.away,'away')));
+    :faMatchForecastView(leftPlayers,rightPlayers,week,recorded,home,away,series);
   return `<style>
+  .fa-series-heading{text-align:center;color:#78e3c0;font-size:13px;font-weight:700;letter-spacing:.04em;margin-top:14px}
+  .fa-series-heading+.fa-head{padding-bottom:6px}
+  .fa-series-heading+.fa-head .fa-total{font-size:clamp(21px,6.8vw,32px)}
+  .fa-series{padding:6px 0 12px;font-variant-numeric:tabular-nums}
+  .fa-leg{display:grid;grid-template-columns:1fr 82px 1fr;text-align:center;color:#dce8f7;padding:5px 0;font-size:14px}
+  .fa-leg span:nth-child(2){font-size:13px;color:#abbed6}
   .fa-forecast{padding:12px 8px 18px;margin:0 0 14px;border-top:1px solid #384357}
   .fa-forecast-label{display:flex;justify-content:space-between;gap:12px;font-size:13px;font-variant-numeric:tabular-nums}
   .fa-favor-track{height:15px;background:#b34a47;border-radius:999px;position:relative;margin:16px 8px 12px}
@@ -1422,8 +1460,8 @@ function matchupView(){
   <div class="fa-match-strip">${games.map((g,i)=>`<button class="fa-match-pill ${i===matchupIndex?'active':''}" onclick="selectMatchup(${i})"><span class="fa-pill-teams"><span class="fa-pill-team">${teamPhoto(g.home,24)} <span>${esc(m(g.home)?.team||g.home)}</span></span><span class="fa-pill-vs">vs</span><span class="fa-pill-team">${teamPhoto(g.away,24)} <span>${esc(m(g.away)?.team||g.away)}</span></span></span></button>`).join('')}</div>
   <section class="card fa-match-surface" ontouchstart="matchupSwipeStart(event)" ontouchend="matchupSwipeEnd(event)">
     <div class="fa-match-nav"><button onclick="selectMatchup(${matchupIndex-1})">‹ Previous</button><span class="muted small">Matchup ${matchupIndex+1} of ${games.length}</span><button onclick="selectMatchup(${matchupIndex+1})">Next ›</button></div>
-    <div class="fa-head"><div>${teamPhoto(game.home,54)}<br><b>${esc(left?.team||'Team')}</b><div class="fa-total">${total(game.home,'home')}</div></div><span>VS</span><div>${teamPhoto(game.away,54)}<br><b>${esc(right?.team||'Team')}</b><div class="fa-total">${total(game.away,'away')}</div></div></div>
-    ${recorded?.status==='final'?'<div class="fa-match-meta muted small">Final</div>':''}
+    ${seriesHeading}<div class="fa-head"><div>${teamPhoto(game.home,54)}<br><b>${esc(left?.team||'Team')}</b><div class="fa-total">${display('home',home)}</div></div><span>VS</span><div>${teamPhoto(game.away,54)}<br><b>${esc(right?.team||'Team')}</b><div class="fa-total">${display('away',away)}</div></div></div>
+    ${playoffBreakdown(series)}
     ${forecast}
     ${cells}<p class="muted small" style="text-align:center">Swipe left/right for other matchups · Scroll down for players</p>
   </section>
@@ -1800,7 +1838,7 @@ function render(){if(!state||!manager)return;if(!document.getElementById('fa-nfl
   if(tab==='Home')content=`${pendingInjuries.length?`<section class="fa-injury-priority" role="alert" aria-label="Pending injury substitution"><div class="fa-injury-heading">✚ INJURY SUBSTITUTION ${pendingInjuries.length===1?'AVAILABLE':'DECISIONS AVAILABLE'}</div>${pendingInjuries.map(injuryCard).join('')}</section>`:''}
     <h1>${esc(state.league)}</h1><p>Week ${state.week} · ${esc(myTeam.team)}</p>
     ${editorialView()}
-    <div class="grid">${card('Your score',`<div class="stat">${fmt(total(manager))}</div>`)}
+    <div class="grid">${homeScoreCard(manager)}
     ${card('Registered teams',`<div class="stat">${state.managers.filter(x=>x.claimed).length} / 12</div>`)}
     ${card('Draft status',`<p>${esc(draftData().status)}</p><button onclick="changeTab('Draft')">Open draft room</button>`)}</div>
     ${card('Recent activity',state.transactions.slice(0,8).map(t=>`<div class="row"><span>${esc(t.details)}</span></div>`).join('')||'<p>No activity yet.</p>')}<p class="muted small" style="text-align:center;opacity:.7">Fantasy Audible · ${esc(faCurrentBuild)}</p>`;

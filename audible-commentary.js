@@ -89,7 +89,7 @@ function matchupCommentary(s,week,games=finalGames(s)){
           ['The opening round set both brackets.']);
       }
       const semifinal=['semi','championship-semi','consolation-semi'].includes(kind);
-      const final=['final','championship-final','consolation-final'].includes(kind);
+      const final=['final','third','championship-final','consolation-final'].includes(kind);
       if((semifinal&&week===16)||(final&&week===18)){
         const first=s.frozenMatchupSchedule?.[week-1]?.find(f=>f.kind===kind&&
           [f.home,f.away].includes(home)&&[f.home,f.away].includes(away));
@@ -101,6 +101,7 @@ function matchupCommentary(s,week,games=finalGames(s)){
           const total=fixed(aggregate.homeScore)+'–'+fixed(aggregate.awayScore);
           const outcome=kind==='consolation-final'?(s.postseason.format===SIX_TEAM_FORMAT?' won the consolation final and finished fourth':' won the consolation title'):
             kind==='consolation-semi'?' advanced to the consolation final':
+            kind==='third'?' finished third':
             final?' won the league championship':' advanced to the championship';
           add(true,name(s,advanced)+outcome+
             ' with a '+total+' aggregate score.'+
