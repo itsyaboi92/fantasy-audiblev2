@@ -343,6 +343,7 @@ function dropValidation(s,owner,id,gameMap){
   if(player.espnId||player.nflGame){
     const teamId=String(player.nflTeamId??player.team??'');
     if(!teamId||!gameMap)return failure(503,'NFL schedule unavailable for this player');
+    if(teamId==='0'&&!confirmedFreeAgent(s,player))return failure(503,'Waiting for current NFL free agent verification. Please retry after the roster refresh.');
     const game=gameMap.get(teamId);
     if(game){
       const kickoff=Date.parse(game.kickoff);
@@ -1056,7 +1057,7 @@ function recordPick(s,player,automatic=false){const d=ensureDraft(s),turn=curren
     audit(s,'DRAFT_COMPLETE',null,'Draft completed');setTimeout(activateLeagueSchedule,0);}else nextDeadline(d);
   return {ok:true,pick};}
 const {injurySwapWeek,injurySwapRetired,injurySwapCurrentSlot,activeSwapMode,activeSwapOffset,pendingInjury,expireOldInjuryState,eligibility}=require('./injury-substitutions');
-const {lineupLockReason,lineupLocked,slotEligible,eligibleIR}=require('./roster-rules');
+const {lineupLockReason,lineupLocked,slotEligible,eligibleIR,confirmedFreeAgent}=require('./roster-rules');
 function lineupCapacity(s,slot){return slot==='BENCH'?settingsOf(s).roster.bench:
   slot==='IR'?settingsOf(s).roster.ir:settingsOf(s).roster.starters[slot];}
 function assignLineup(s,actor,body,verifiedSchedule){
@@ -1359,11 +1360,13 @@ async function api(req,res,route){
           const verified=validScore&&(
             p.liveScoreStatus==='BYE'&&p.byeVerified===true&&p.points===0||
             p.liveScoreStatus==='INACTIVE'&&p.inactiveVerified===true&&p.points===0||
+            p.liveScoreStatus==='NO_NFL_TEAM'&&p.points===0&&
+              (p.inactiveVerified===true||p.finalScoreSource==='ESPN_FREE_AGENT_AND_WEEKLY_GAME_COVERAGE')||
             p.liveScoreStatus==='UPDATED')&&
             (!p.scoringMode||p.scoringMode==='later'&&substitutions.some(x=>x.role==='replacement'&&x.mode==='later'));
           return {name:p.name||null,id:String(p.id||''),position:p.pos||null,
             slot:p.slot||null,espnId:p.espnId||currentPlayer?.espnId||null,
-            nflTeamId:p.nflTeamId||currentPlayer?.nflTeamId||null,
+            nflTeamId:p.nflTeamId??currentPlayer?.nflTeamId??null,
             points:p.points??null,liveScoreStatus:p.liveScoreStatus||null,
             scoringMode:p.scoringMode||null,byeVerified:p.byeVerified===true,inactiveVerified:p.inactiveVerified===true,
             inactiveEvidence:p.inactiveEvidence||null,verified,
@@ -2214,9 +2217,11 @@ async function syncNFLScoring(){
       // Week rollover is an atomic scoring reset, not a roster or historical-ledger reset.
       // Preserve frozen Week 9 matchups and every injury-substitution history entry.
       if(Number(s.week)!==week){
+        s.week=week;
         for(const p of s.players){
           p.points=0;p.credited=0;delete p.scoreAtSwap;p.scoreWeek=week;
           p.liveScoreStatus='UPCOMING';p.liveScoreUpdatedAt=null;
+          delete p.nflGame;
         }
         s.demoPointAdjustments={};
       }
@@ -2279,6 +2284,9 @@ async function syncNFLScoring(){
       refreshEditorialRecaps(s,accounts);
       return {ok:true};
     });
+    // Populate current-week team and reserve evidence as soon as a delayed
+    // playoff round opens, without waiting for the next roster interval.
+    if(Number(state.week)<week)await faSyncRosterStatuses();
   }catch(e){console.error('NFL scoring sync:',e.message);}
   finally{scoringSyncBusy=false;}
 }
@@ -2293,7 +2301,9 @@ async function reconcileHistoricalMatchups(){
   const weeks=Object.keys(state.weeklyLedger||{}).map(Number).filter(w=>Number.isInteger(w)&&w>=1&&w<=18).sort((a,b)=>a-b);
   for(const week of weeks){
    const snapshotMatches=Object.values(state.weeklyLedger?.[week]?.matchups||{}).filter(m=>m.status!=='final');
-   if(!snapshotMatches.length)continue;
+   const fixtures=state.frozenMatchupSchedule?.[week]||[];
+   const recoverFlag=!state.postseasonNFLFinal?.[week]&&fixtures.length>0;
+   if(!snapshotMatches.length&&(!recoverFlag||!fixtures.every(m=>state.weeklyLedger[week].matchups?.[m.id]?.status==='final')))continue;
    let games;try{games=await liveNFL.loadWeek(season,week);}catch(e){console.warn('Historical reconciliation schedule:',week,e.message);continue;}
    if(!games.length||games.some(g=>g.status!=='final'))continue;
    const byTeam=new Map();for(const g of games)for(const t of g.teams)byTeam.set(String(t.id),g);
@@ -2312,7 +2322,7 @@ async function reconcileHistoricalMatchups(){
     const id=String(entry.espnId||athlete?.espnId||'');
     if(!id&&entry.pos!=='D/ST')continue;
     const inactive=entry.scoringMode==null&&historicalPlayerStatus.verifiedInactive(id,season,week);
-    const team=String(entry.nflTeamId||liveNFL.teamId(athlete)||inactive?.teamId||'');
+    const team=String(entry.nflTeamId??liveNFL.teamId(entry)??inactive?.teamId??'');
     // An evidence-backed released player receives zero; do not copy the
     // replacement kicker's stats or mistake absence for a team bye.
     const noTeam=historicalPlayerStatus.explicitlyUnaffiliated(entry);
@@ -2336,7 +2346,10 @@ async function reconcileHistoricalMatchups(){
    // scoreboard event, unrecognized team or unresolved athlete affiliation
    // must never be turned into a verified zero.
    const byeProof=new Map();
-   for(const team of new Set(possibleByes.map(x=>x.team))){
+   const checkTeams=new Set(possibleByes.map(x=>x.team));
+   const fullWeek=unaffiliated.length>0||recoverFlag;
+   if(fullWeek)for(const id of Object.values(liveNFL.TEAM_IDS))if(!byTeam.has(id))checkTeams.add(id);
+   for(const team of checkTeams){
     try{byeProof.set(team,await liveNFL.verifyTeamBye(season,week,team));}
     catch(e){console.warn('Historical bye verification:',week,team,e.message);byeProof.set(team,false);}
    }
@@ -2346,13 +2359,16 @@ async function reconcileHistoricalMatchups(){
    // D/ST-only games MUST be fetched too: defenseStore.ingest needs the final
    // box score to persist defensive stats before get() can verify the D/ST.
    const box=new Map();
-   const requiredGames=unaffiliated.length?games:[...new Map(candidates.filter(c=>!c.bye&&!c.inactive&&c.game).map(c=>[c.game.id,c.game])).values()];
+   const requiredGames=fullWeek?games:[...new Map(candidates.filter(c=>!c.bye&&!c.inactive&&c.game).map(c=>[c.game.id,c.game])).values()];
    for(const game of requiredGames){
     try{const summary=await liveNFL.fetchGame(game.id);box.set(String(game.id),summary);await defenseStore.ingest(pool,season,game,summary);}
     catch(e){console.warn('Historical reconciliation game:',game.id,e.message);}
    }
    try{await fantasyDST.ingestWeek(pool,defenseStore,season,week,games);}catch(e){console.warn('Historical D/ST feed:',week,e.message);}
    const updates=[];
+   const scheduleComplete=games.length>=10&&byTeam.size===2*games.length&&new Set(games.map(g=>String(g.id))).size===games.length&&
+     games.every(g=>(!g.season||g.season===season)&&(!g.week||g.week===week))&&
+     Object.values(liveNFL.TEAM_IDS).every(id=>byTeam.has(id)||byeProof.get(id));
    if(unaffiliated.length){
     // ESPN team 0 can be stale after a signing. Check the entire frozen
     // week's player statistics and plays before certifying a free-agent zero.
@@ -2361,8 +2377,7 @@ async function reconcileHistoricalMatchups(){
       if(!summary)return {game};
       const stats=liveNFL.playerStats(summary);
       const plays=eventLedger.ledger(summary);
-      const complete=plays.length>0&&game.teams.every(t=>
-        summary.boxscore?.players?.some(group=>String(group.team?.id)===String(t.id)&&group.statistics?.length));
+      const complete=plays.length>0&&historicalPlayerStatus.completeBoxScore(game,summary);
       return {game,stats,plays,complete};
     });
     for(const player of unaffiliated){
@@ -2372,7 +2387,7 @@ async function reconcileHistoricalMatchups(){
         const {game,stats}=gamesPlayed[0];
         const team=stats.get(player.athleteId)?.teamId;
         if(game.teams.some(t=>String(t.id)===team))candidates.push({...player,game,team});
-      }else if(!gamesPlayed.length&&player.points===0&&games.length>=10&&coverage.every(g=>g.complete)){
+      }else if(!gamesPlayed.length&&player.points===0&&scheduleComplete&&coverage.every(g=>g.complete)){
         updates.push({...player,points:0,unaffiliated:true});
       }
     }
@@ -2380,7 +2395,7 @@ async function reconcileHistoricalMatchups(){
    let availability;
    for(const c of candidates){
     if(c.bye){updates.push({...c,points:0,bye:true});continue;}
-    if(c.inactive){updates.push({...c,points:0,inactive:true});continue;}
+    if(c.inactive){updates.push({...c,points:0});continue;}
     const summary=box.get(String(c.game.id));
     if(c.pos!=='D/ST'&&!summary)continue;
     let result;
@@ -2405,9 +2420,11 @@ async function reconcileHistoricalMatchups(){
       const inactiveGroups=Array.isArray(summary.inactives)?summary.inactives:[];
       const inactive=inactiveGroups.some(group=>String(group.team?.id||'')===c.team&&
         Array.isArray(group.athletes)&&group.athletes.some(a=>String(a.athlete?.id||a.id||'')===c.athleteId));
-      if(saved&&!saved.scoringMode&&saved.points===0&&(!result||result.points===0)){
+      if(saved&&!saved.scoringMode&&saved.points===0&&result?.points===0&&!result.hasEvidence){
         let proof=inactive?{source:'ESPN game '+c.game.id+' explicit inactive list'}:null;
-        if(!proof&&!result?.hasEvidence&&c.game.teams.some(t=>t.name)){
+        if(!proof&&!liveNFL.playerStats(summary).has(c.athleteId)&&eventLedger.ledger(summary).length)
+          proof=historicalPlayerStatus.verifiedReserve(saved,c.game,season,week,c.team,summary);
+        if(!proof&&c.game.teams.some(t=>t.name)){
           availability ||= await historicalPlayerStatus.loadNFLAvailability(season,week);
           proof=historicalPlayerStatus.verifiedGameAbsence(c,season,week,availability);
         }
@@ -2424,6 +2441,8 @@ async function reconcileHistoricalMatchups(){
      const match=matches[u.matchId];if(!match||match.status==='final')continue;
      const entry=(match[u.side]||[]).find(x=>String(x.id)===u.id);
      if(!entry||entry.scoringMode&&entry.scoringMode!=='later')continue;
+     // Preserve any points or substitution added since this check began.
+     if((u.unaffiliated||u.inactive?.observation)&&(entry.scoringMode||entry.points!==0))continue;
      // Candidate selection already checked a persisted later-kickoff swap.
      // Never reconstruct or mutate a historical lineup from today's roster.
      entry.points=u.points;
@@ -2433,7 +2452,19 @@ async function reconcileHistoricalMatchups(){
        entry.finalScoreGameId=String(u.game.id);
        entry.finalScoreConfirmedAt=new Date().toISOString();
      }
-     if(u.inactive){entry.inactiveVerified=true;entry.inactiveEvidence=u.inactive.source;entry.nflTeamId=u.team;}
+     if(u.inactive){
+       entry.inactiveVerified=true;entry.inactiveEvidence=u.inactive.source;
+       if(!u.unaffiliated)entry.nflTeamId=u.team;
+       if(u.inactive.observation){
+         entry.weeklyAvailability=u.inactive.observation;
+         entry.weeklyInjuryStatus=u.inactive.observation.injuryStatus;
+       }
+     }
+     if(u.unaffiliated){entry.nflFreeAgent=true;entry.nflTeamId=0;entry.team='0';}
+     if(!u.unaffiliated&&u.game&&historicalPlayerStatus.explicitlyUnaffiliated(entry)){
+       entry.nflTeamId=u.team;entry.team=u.team;delete entry.nflFreeAgent;
+       delete entry.finalScoreSource;
+     }
      if(u.unaffiliated)entry.finalScoreSource=u.inactive?'OFFICIAL_ROSTER_TRANSACTION':'ESPN_FREE_AGENT_AND_WEEKLY_GAME_COVERAGE';
      if(u.bye)entry.byeVerified=true;
      else entry.byeVerified=false;
@@ -2478,6 +2509,15 @@ async function reconcileHistoricalMatchups(){
      }
      if(match.status!=='final')console.log('Historical matchup pending:',week,match.id,match.warning);
      match.updatedAt=new Date().toISOString();
+    }
+    // If a transient summary error coincided with rollover, the live scorer
+    // no longer visits this week. Recover its NFL-final flag only after every
+    // scheduled result is certified and the full game coverage is present.
+    const scheduled=s.frozenMatchupSchedule?.[week]||[];
+    if(weekGamesFinal&&scheduleComplete&&box.size===games.length&&scheduled.length&&
+       scheduled.every(m=>matches[m.id]?.status==='final')){
+      s.postseasonNFLFinal ||= {};
+      s.postseasonNFLFinal[week]=true;
     }
     refreshEditorialRecaps(s,accounts);
     return {ok:true};
@@ -2567,10 +2607,9 @@ async function faSyncRosterStatuses(){
         const watched=/puka|nacua/i.test(String(p.name||p.fullName||''));
         if(!current){coverage.missing++;if(watched)coverage.watched.push({id:String(p.espnId),reason:'MISSING_FROM_WEEKLY_FEED',stored:p.injuryStatus||'UNKNOWN'});continue;}
         coverage.matched++;
-        if(Number(s.week)===week&&(!s.scheduleSeason||Number(s.scheduleSeason)===season)&&current.teamId!==null){
-          if(current.teamId==='0')p.nflFreeAgentWeek=week;
-          else delete p.nflFreeAgentWeek;
-        }
+        if(!data.stale&&Number(s.week)===week&&Number(s.scheduleSeason)===season&&
+           s.nflSync?.week===week&&s.nflSync.season===season)
+          historicalPlayerStatus.observeRoster(p,current,{week,season,at:data.at,games:s.nflSync.games});
         const incoming=String(current.injuryStatus||'UNKNOWN').trim().toUpperCase();
         const prior=String(p.injuryStatus||'UNKNOWN').trim().toUpperCase();
         if(incoming==='UNKNOWN'||incoming==='UNAVAILABLE'||!incoming){
@@ -2704,8 +2743,11 @@ setTimeout(publishLockerBot,35000);
 setTimeout(publishEditorial,25000);
 setInterval(remindPendingInjuries,60000);
 setInterval(pollLiveInjuries,30000);
-setInterval(()=>resourceJobs.run('faSyncRosterStatuses',faSyncRosterStatuses),5*60000);
-setTimeout(()=>resourceJobs.run('faSyncRosterStatuses',faSyncRosterStatuses),12000);
+setTimeout(()=>{
+  const refresh=()=>resourceJobs.run('faSyncRosterStatuses',faSyncRosterStatuses);
+  refresh();
+  setInterval(refresh,5*60000);
+},12000);
 setTimeout(pollLiveInjuries,18000);
 // Stagger directory sync from roster and minute-boundary scoring jobs.
 setTimeout(()=>{
@@ -2716,8 +2758,12 @@ setTimeout(()=>{
 setInterval(activateLeagueSchedule,60000);
 setTimeout(activateLeagueSchedule,3000);
 setInterval(()=>resourceJobs.run('syncNFLScoring',syncNFLScoring),60000);
-setInterval(()=>resourceJobs.run('reconcileHistoricalMatchups',reconcileHistoricalMatchups),30*60*1000);
-setTimeout(()=>resourceJobs.run('reconcileHistoricalMatchups',reconcileHistoricalMatchups),90*1000);
+// Run between minute-boundary scoring ticks, which share the same work gate.
+setTimeout(()=>{
+  const reconcile=()=>resourceJobs.run('reconcileHistoricalMatchups',reconcileHistoricalMatchups);
+  reconcile();
+  setInterval(reconcile,30*60*1000);
+},90*1000);
 setInterval(updatePostseason,60000);
 setTimeout(updatePostseason,20000);
 setTimeout(()=>resourceJobs.run('syncNFLScoring',syncNFLScoring),6000);

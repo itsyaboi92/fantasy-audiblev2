@@ -8,11 +8,27 @@ function currentWeekScore(p,week){
   return Number(p.scoringMode==='handcuff'?(p.credited??0):p.points)||0;
 }
 function ledgerScore(p,week){return currentWeekScore(p,week);}
-function ledgerLineup(s,id,week){
+// Match observations against this week's schedule. A player's cached nflGame
+// can still refer to a previous club or a previous week.
+function pregameDesignation(s,p,week,games){
+  const a=p.weeklyAvailability;
+  if(!a||!p.espnId||p.pos==='D/ST'||Number(a.week)!==week||Number(a.season)!==Number(s.scheduleSeason)||
+     !(Number(a.teamId)>0)||String(a.teamId)!==String(p.nflTeamId)||p.nflFreeAgentWeek===week)return;
+  const status=typeof a.injuryStatus==='string'&&a.injuryStatus.trim().toUpperCase();
+  if(!status||status==='UNKNOWN'||status==='UNAVAILABLE')return;
+  const game=games.find(g=>g.teams?.some(t=>String(t.id)===String(a.teamId)));
+  if(!game||(game.week&&Number(game.week)!==week)||(game.season&&Number(game.season)!==Number(a.season)))return;
+  if(typeof a.observedAt!=='string'||!/^\d{4}-\d{2}-\d{2}T/.test(a.observedAt))return;
+  const observed=Date.parse(a.observedAt),kickoff=Date.parse(game.kickoff);
+  if(!Number.isFinite(observed)||!Number.isFinite(kickoff)||observed>kickoff)return;
+  return {weeklyAvailability:{...a,injuryStatus:status},weeklyInjuryStatus:status};
+}
+function ledgerLineup(s,id,week,games=[]){
   return s.players.filter(p=>p.owner===id&&p.slot&&!['BENCH','IR'].includes(p.slot)).map(p=>({
     id:p.id,name:p.name,team:p.team,pos:p.pos,slot:p.slot,status:p.status,points:ledgerScore(p,week),
     espnId:p.espnId||null,nflTeamId:p.nflTeamId??null,scoringMode:p.scoringMode||null,liveScoreStatus:p.liveScoreStatus||null,
-    ...(p.nflFreeAgentWeek===week?{nflFreeAgent:true}:{})
+    ...(p.nflFreeAgentWeek===week?{nflFreeAgent:true}:{}),
+    ...pregameDesignation(s,p,week,games)
   }));
 }
 function ledgerTotal(lineup){return Math.round(lineup.reduce((n,p)=>n+p.points,0)*100)/100;}
@@ -23,13 +39,14 @@ function updateWeeklyLedger(s,accounts,week,games,failures){
   const schedule=s.frozenMatchupSchedule||{};
   const matches=schedule[week]||[];
   const entry=s.weeklyLedger[week] ||= {week,createdAt:new Date().toISOString(),matchups:{}};
-  const allFinal=games.length>0&&games.every(g=>g.status==='final')&&failures.length===0;
+  const gamesFinal=games.length>0&&games.every(g=>g.status==='final');
+  const allFinal=gamesFinal&&failures.length===0;
   for(const match of matches){
     const prior=entry.matchups[match.id];if(prior?.status==='final')continue;
     // A completed week's frozen lineup must never be rebuilt from today's
     // roster. Historical reconciliation updates the saved entries directly.
-    if(prior&&allFinal)continue;
-    const homeLineup=ledgerLineup(s,match.home,week),awayLineup=ledgerLineup(s,match.away,week);
+    if(prior&&gamesFinal)continue;
+    const homeLineup=ledgerLineup(s,match.home,week,games),awayLineup=ledgerLineup(s,match.away,week,games);
     const allPlayers=[...homeLineup,...awayLineup];
     const verified=allPlayers.every(p=>p.liveScoreStatus==='UPDATED'&&
     (!p.scoringMode||p.scoringMode==='later')&&Number.isFinite(p.points));

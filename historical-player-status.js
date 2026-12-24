@@ -94,5 +94,63 @@ function explicitlyUnaffiliated(player){
     (player.nflFreeAgent===true||String(player.nflTeamId??player.team)==='0');
 }
 
+// Preserve a time-stamped observation, never today's designation on yesterday's
+// game. The existing active-week scoreboard also protects a club at kickoff.
+function observeRoster(player,record,{season,week,at,games}){
+  if(!player.espnId||player.pos==='D/ST'||String(player.espnId)!==String(record.id)||
+     !Number.isFinite(at)||!Array.isArray(games)||games.length<10)return;
+  const team=String(record.teamId??''),oldTeam=String(player.nflTeamId??player.team??'');
+  const gameFor=id=>games.find(g=>g.teams?.some(t=>String(t.id)===id));
+  const game=gameFor(team),previous=gameFor(oldTeam);
+  if(team!=='0'&&!game)return;
+  if(previous&&!(previous.status==='upcoming'&&Date.parse(previous.kickoff)>at))return;
+  if(game&&!(game.status==='upcoming'&&Date.parse(game.kickoff)>at)){
+    // A signing may become visible only after kickoff. Revoke the free-agent
+    // exemption immediately; a frozen entry still gets the full-week check.
+    if(oldTeam!=='0')return;
+    delete player.nflFreeAgentWeek;
+    delete player.weeklyAvailability;
+    player.nflTeamId=Number(team);player.team=team;
+    return;
+  }
+  if(team!==oldTeam){
+    if((player.scoreWeek===week&&player.points)||player.scoringMode)return;
+    player.nflTeamId=Number(team);player.team=team;
+    delete player.nflGame;
+  }
+  if(team==='0')player.nflFreeAgentWeek=week;
+  else delete player.nflFreeAgentWeek;
+  player.weeklyAvailability={season,week,teamId:team,injuryStatus:record.injuryStatus,
+    observedAt:new Date(at).toISOString()};
+}
+
+// One observation recovered from the pre-migration ESPN roster poll, scoped
+// to the exact event. New snapshots supply the same data for every athlete.
+const archivedObservations=new Map([
+  ['401873136:4426515',{season:2026,week:15,teamId:'14',injuryStatus:'INJURY_RESERVE',
+    observedAt:'2026-12-20T21:23:46.120Z'}]
+]);
+function verifiedReserve(entry,game,season,week,team,summary){
+  if(!entry?.espnId||entry.pos==='D/ST'||entry.scoringMode||entry.points!==0||
+     game?.status!=='final'||!game.teams?.some(t=>String(t.id)===team))return null;
+  const a=entry.weeklyAvailability??archivedObservations.get(game.id+':'+entry.espnId);
+  if(!a||a.season!==season||a.week!==week||a.teamId!==team||
+     String(entry.nflTeamId??entry.team)!==team||
+     !['IR','INJURED_RESERVE','INJURY_RESERVE','RESERVE_INJURED'].includes(a.injuryStatus))return null;
+  const elapsed=Date.parse(game.kickoff)-Date.parse(a.observedAt);
+  if(!Number.isFinite(elapsed)||elapsed<0||elapsed>60*60*1000)return null;
+  // Require both teams' box scores and an actual play feed. An incomplete
+  // data download must not be treated as evidence the player missed the game.
+  if(!completeBoxScore(game,summary))return null;
+  return {source:'ESPN pregame injured reserve at '+a.observedAt+' for game '+game.id,
+    observation:a};
+}
+
+function completeBoxScore(game,summary){
+  return game.teams?.length===2&&game.teams.every(t=>
+    summary?.boxscore?.players?.some(group=>String(group.team?.id)===String(t.id)&&group.statistics?.length));
+}
+
 module.exports={historicalStatus,verifiedInactive,verifiedGameAbsence,loadNFLAvailability,
+  observeRoster,verifiedReserve,completeBoxScore,
   parseSundayInactives,parseInjuryReport,explicitlyUnaffiliated};

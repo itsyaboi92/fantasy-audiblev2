@@ -2,7 +2,7 @@
 // Unofficial ESPN site API adapter. No artificial scoring if a feed is missing.
 const {attributePlay,rosterFor}=require('./play-attribution');
 const BASE='https://site.api.espn.com/apis/site/v2/sports/football/nfl';
-const TEAM_IDS={'ARI':'22','ATL':'1','BAL':'33','BUF':'2','CAR':'29','CHI':'3','CIN':'4','CLE':'5','DAL':'6','DEN':'7','DET':'8','GB':'9','HOU':'34','IND':'11','JAX':'30','JAC':'30','KC':'12','LV':'13','LAR':'14','LA':'14','MIA':'15','MIN':'16','NE':'17','NO':'18','NYG':'19','NYJ':'20','PHI':'21','PIT':'23','SF':'25','SEA':'26','TB':'27','TEN':'10','WAS':'28'};
+const TEAM_IDS={'ARI':'22','ATL':'1','BAL':'33','BUF':'2','CAR':'29','CHI':'3','CIN':'4','CLE':'5','DAL':'6','DEN':'7','DET':'8','GB':'9','HOU':'34','IND':'11','JAX':'30','JAC':'30','KC':'12','LV':'13','LAC':'24','LAR':'14','LA':'14','MIA':'15','MIN':'16','NE':'17','NO':'18','NYG':'19','NYJ':'20','PHI':'21','PIT':'23','SF':'25','SEA':'26','TB':'27','TEN':'10','WSH':'28','WAS':'28'};
 async function json(url){const response=await fetch(url,{signal:AbortSignal.timeout(12000),headers:{Accept:'application/json'}});if(!response.ok)throw Error(`NFL data HTTP ${response.status}`);return response.json();}
 function stateOf(event){const t=event.status?.type||event.competitions?.[0]?.status?.type||{};return t.completed?'final':t.state==='in'?'playing':t.state==='post'?'final':'upcoming';}
 function eventGames(board){return (board.events||[]).map(e=>({id:String(e.id),week:Number(board.week?.number||board.week?.week||0),season:Number(board.season?.year||0),kickoff:e.date||e.competitions?.[0]?.date,status:stateOf(e),teams:(e.competitions?.[0]?.competitors||[]).map(c=>({id:String(c.team?.id),name:c.team?.name,abbreviation:c.team?.abbreviation,homeAway:c.homeAway,score:c.score==null||String(c.score).trim()===''?null:Number(c.score)}))})).filter(g=>g.teams.length===2);}
@@ -462,7 +462,7 @@ function teamId(player){
  const v=String(raw).trim();
  if(/^\d+$/.test(v)&&Number(v)>0)return v;
  const name=String(player?.name||player?.fullName||'').replace(/\s+D\/?ST$/i,'').trim().toUpperCase();
- const aliases={CARDINALS:'ARI',FALCONS:'ATL',RAVENS:'BAL',BILLS:'BUF',PANTHERS:'CAR',BEARS:'CHI',BENGALS:'CIN',BROWNS:'CLE',COWBOYS:'DAL',BRONCOS:'DEN',LIONS:'DET',PACKERS:'GB',TEXANS:'HOU',COLTS:'IND',JAGUARS:'JAX',CHIEFS:'KC',RAIDERS:'LV',RAMS:'LAR',DOLPHINS:'MIA',VIKINGS:'MIN',PATRIOTS:'NE',SAINTS:'NO',GIANTS:'NYG',JETS:'NYJ',EAGLES:'PHI',STEELERS:'PIT',FORTYNINERS:'SF','49ERS':'SF',SEAHAWKS:'SEA',BUCCANEERS:'TB',TITANS:'TEN',COMMANDERS:'WAS'};
+ const aliases={CARDINALS:'ARI',FALCONS:'ATL',RAVENS:'BAL',BILLS:'BUF',PANTHERS:'CAR',BEARS:'CHI',BENGALS:'CIN',BROWNS:'CLE',COWBOYS:'DAL',BRONCOS:'DEN',LIONS:'DET',PACKERS:'GB',TEXANS:'HOU',COLTS:'IND',JAGUARS:'JAX',CHIEFS:'KC',RAIDERS:'LV',CHARGERS:'LAC',RAMS:'LAR',DOLPHINS:'MIA',VIKINGS:'MIN',PATRIOTS:'NE',SAINTS:'NO',GIANTS:'NYG',JETS:'NYJ',EAGLES:'PHI',STEELERS:'PIT',FORTYNINERS:'SF','49ERS':'SF',SEAHAWKS:'SEA',BUCCANEERS:'TB',TITANS:'TEN',COMMANDERS:'WAS'};
  const normalized=name.split(/\s+/).at(-1);
  return TEAM_IDS[v.toUpperCase()]||TEAM_IDS[aliases[normalized]]||null;
 }

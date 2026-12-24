@@ -754,6 +754,7 @@ function optimizeProjectedLineup(){
   const eligible=(player,position)=>position==='FLEX'?['RB','WR','TE'].includes(player.pos):player.pos===position;
   const playerProjection=player=>{
     const espnId=String(player.espnId||String(player.id||'').replace(/^espn-/,''));
+    if(nflTeamForWeek(player,week,metadata[espnId])==='0')return null;
     const value=metadata[espnId]?.weeklyProjectedPoints;
     return value==null||!Number.isFinite(Number(value))?null:Math.max(0,Number(value));
   };
@@ -814,8 +815,17 @@ function playerGameLocked(player){
     const key=season+':'+week;
     const espnId=String(player.espnId||String(player.id||'').replace(/^espn-/,''));
     const meta=nflPlayerMetaCache[key]?.data?.players?.[espnId];
-    const team=String(meta?.teamId||player.nflTeamId||player.team||'').toUpperCase();
-    const teamId=/^\d+$/.test(team)?team:NFL_TEAM_IDS[team];
+    const teamId=nflTeamForWeek(player,week,meta);
+    if(teamId==='0'||String(player.nflTeamId??player.team)==='0'){
+      // Match the server's release guard. A stale team zero alone must not
+      // allow the optimizer to move a player after a new signing.
+      const a=player.weeklyAvailability;
+      const age=serverNow()-Date.parse(a?.observedAt);
+      return !(teamId==='0'&&player.espnId&&player.pos!=='D/ST'&&
+        String(player.nflTeamId??player.team)==='0'&&a?.teamId==='0'&&a.week===week&&
+        a.season===Number(state.scheduleSeason)&&age>=0&&age<=15*60000&&
+        !player.nflGame&&!player.scoringMode&&!player.points);
+    }
     const weeklyGames=nflMatchupCache[key]?.data?.teams||{};
     const game=weeklyGames[teamId];
     // Once a complete week is loaded, an unscheduled team is on bye.
@@ -852,20 +862,37 @@ function rosterActualScore(player,week){
   const status=updated&&!credited?(gameStatus==='final'?'Final':'Live'):'Provisional';
   return {points,status,credited};
 }
+// Zero is an explicit NFL free agent. A missing team is unverified. Never apply
+// today's directory affiliation to an already frozen game.
+function nflTeamForWeek(p,week,meta){
+  const frozen=p._frozenWeek===week;
+  const defense=(p.pos||p.position)==='D/ST';
+  const stored=p.nflTeamId??p.teamId??p.team;
+  if(frozen&&!defense&&p.points===0&&(p.liveScoreStatus==='NO_NFL_TEAM'||
+     (p.nflFreeAgent===true&&p.liveScoreStatus!=='UPDATED')))return '0';
+  // A post-kickoff release cannot unlock or erase the game the player played.
+  const started=!frozen&&Number(state?.nflSync?.week)===week&&
+    state.nflSync.games?.some(g=>g.teams?.some(t=>String(t.id)===String(stored))&&
+      (['playing','live','final'].includes(g.status)||Date.parse(g.kickoff)<=Date.now()));
+  const raw=frozen||started?stored:meta?.teamId??(Number(p.nflFreeAgentWeek)===week?'0':stored);
+  const team=String(raw??'').trim().toUpperCase();
+  if(team==='0')return defense?null:'0';
+  return NFL_TEAM_IDS[team]||(Object.values(NFL_TEAM_IDS).includes(team)?team:null);
+}
 function rosterMatchupDetails(p){
   const season=Number(state?.nflDirectorySync?.season||new Date().getFullYear());
   const week=Math.min(18,Math.max(1,Number(state?.week||state?.nflDirectorySync?.currentWeek||1)));
   const key=season+':'+week;
   const espnId=String(p.espnId||String(p.id||'').replace(/^espn-/,''));
   const meta=nflPlayerMetaCache[key]?.data?.players?.[espnId];
-  const team=String(meta?.teamId||p.nflTeamId||p.team||'').toUpperCase();
-  const teamId=/^\d+$/.test(team)?team:NFL_TEAM_IDS[team];
+  const teamId=nflTeamForWeek(p,week,meta);
   const game=nflMatchupCache[key]?.data?.teams?.[teamId];
   const loaded=!!nflMatchupCache[key];
-  const opponent=game?.opponent?(game.homeAway==='home'?'vs ':'@ ')+game.opponent:(loaded?'Bye / no matchup':'Matchup loading…');
+  const opponent=teamId==='0'?'Free Agent (NFL)':!teamId?'NFL team unavailable':
+    game?.opponent?(game.homeAway==='home'?'vs ':'@ ')+game.opponent:(loaded?'No matchup listed':'Matchup loading…');
   const kickoff=game?.kickoff&&!Number.isNaN(Date.parse(game.kickoff))?new Date(game.kickoff).toLocaleString(undefined,{weekday:'short',hour:'numeric',minute:'2-digit'}):null;
-  const projection=meta?.weeklyProjectedPoints==null?null:Number(meta.weeklyProjectedPoints);
-  const rank=meta?.oprk==null?null:Number(meta.oprk);
+  const projection=teamId==='0'||meta?.weeklyProjectedPoints==null?null:Number(meta.weeklyProjectedPoints);
+  const rank=teamId==='0'||meta?.oprk==null?null:Number(meta.oprk);
   const rankLabel=Number.isInteger(rank)&&rank>=1&&rank<=32?rank+' / 32':'—';
   // Lower OPRK is tougher; high OPRK is a more favorable matchup.
   const strength=Number.isInteger(rank)&&rank>=1&&rank<=32?(rank<=10?'Difficult':rank>=23?'Easy':'Average'):'Unrated';
@@ -882,8 +909,8 @@ function lineupChoiceLabel(p){
   const meta=nflPlayerMetaCache[key]?.data?.players?.[espnId];
   const projection=meta?.weeklyProjectedPoints;
   const points=projection==null||!Number.isFinite(Number(projection))?'Proj —':`Proj ${Number(projection).toFixed(1)}`;
-  const team=String(meta?.teamId||p.nflTeamId||p.team||'').toUpperCase();
-  const teamId=/^\d+$/.test(team)?team:NFL_TEAM_IDS[team];
+  const teamId=nflTeamForWeek(p,week,meta);
+  if(teamId==='0')return `${p.name} (${p.pos}) · Free Agent (NFL)`;
   const game=nflMatchupCache[key]?.data?.teams?.[teamId];
   const kickoff=game?.kickoff&&Number.isFinite(Date.parse(game.kickoff))
     ?new Date(game.kickoff).toLocaleString(undefined,{weekday:'short',hour:'numeric',minute:'2-digit'})
@@ -933,7 +960,7 @@ async function moveToSection(playerId,slot){
   catch(e){toast(e.message);}
 }
 const STARTER_ORDER=['QB','RB','RB','WR','WR','TE','FLEX','D/ST','K'];
-const NFL_TEAM_IDS={ARI:'22',ATL:'1',BAL:'33',BUF:'2',CAR:'29',CHI:'3',CIN:'4',CLE:'5',DAL:'6',DEN:'7',DET:'8',GB:'9',HOU:'34',IND:'11',JAX:'30',JAC:'30',KC:'12',LV:'13',LAR:'14',LA:'14',MIA:'15',MIN:'16',NE:'17',NO:'18',NYG:'19',NYJ:'20',PHI:'21',PIT:'23',SF:'25',SEA:'26',TB:'27',TEN:'10',WAS:'28'};
+const NFL_TEAM_IDS={ARI:'22',ATL:'1',BAL:'33',BUF:'2',CAR:'29',CHI:'3',CIN:'4',CLE:'5',DAL:'6',DEN:'7',DET:'8',GB:'9',HOU:'34',IND:'11',JAX:'30',JAC:'30',KC:'12',LV:'13',LAC:'24',LAR:'14',LA:'14',MIA:'15',MIN:'16',NE:'17',NO:'18',NYG:'19',NYJ:'20',PHI:'21',PIT:'23',SF:'25',SEA:'26',TB:'27',TEN:'10',WSH:'28',WAS:'28'};
 setInterval(()=>{if(tab==='Matchup'&&state){loadWeeklyDirectory(true);fetchNFLMatchups(selectedMatchupWeek());}},60000);
 setInterval(()=>{if(token&&state&&!document.hidden){const week=Number(state.week||state.nflDirectorySync?.currentWeek||1);fetchNFLMatchups(week);}},5*60000);
 const nflMatchupCache={};const nflMatchupPending=new Set();const nflPlayerMetaCache={};
@@ -961,7 +988,7 @@ async function fetchNFLMatchups(week){
         const result=await meta.json();
         nflPlayerMetaCache[key]={at:Date.now(),data:result};
         const statuses=result.players||{};
-        for(const item of [...(state?.players||[]),...(espn?.players||[])]){
+        if(week===currentMatchupWeek())for(const item of [...(state?.players||[]),...(espn?.players||[])]){
           const status=statuses[String(item.espnId||String(item.id).replace(/^espn-/,''))]?.injuryStatus;
           if(status&&status!=='UNKNOWN')item.injuryStatus=status;
         }
@@ -977,9 +1004,8 @@ function nflPlayerGame(x){
   const board=nflMatchupCache[season+':'+week]?.data;
   const espnId=String(x.espnId||String(x.id||'').replace(/^espn-/,''));
   const verified=nflPlayerMetaCache[season+':'+week]?.data?.players?.[espnId];
-  const team=String(verified?.teamId||x.nflTeamId||x.team||'').trim().toUpperCase();
-  const id=/^\d+$/.test(team)?team:NFL_TEAM_IDS[team];
-  return {game:board?.teams?.[id]||null,loaded:!!board,verified};
+  const teamId=nflTeamForWeek(x,week,verified);
+  return {game:board?.teams?.[teamId]||null,loaded:!!board,verified,teamId};
 }
 function currentMatchupWeek(){
   const current=Number(state?.week||state?.nflDirectorySync?.currentWeek||1);
@@ -1001,14 +1027,12 @@ function matchupStarters(id){const starters=state.players.filter(x=>x.owner===id
 function matchupActualPoints(p,week){
   if(!p)return 0;
   // A frozen historical entry is already scoped to its ledger week.
-  if(p._frozenWeek===week){
-    const game=nflPlayerGame(p).game;
-    return game?.status==='upcoming'?0:Number(p.points)||0;
-  }
+  if(p._frozenWeek===week)return Number(p.points)||0;
   if(Number(p.scoreWeek)!==Number(week))return 0;
   const game=nflPlayerGame(p).game;
-  if(!game||game.status==='upcoming')return 0;
-  return Number(p.scoringMode==='handcuff'?(p.credited??0):p.points)||0;
+  if(!game)return 0;
+  if(p.scoringMode==='handcuff')return game.status==='upcoming'?0:Number(p.credited)||0;
+  return game?.status==='upcoming'?0:Number(p.points)||0;
 }
 function matchupPlayerCell(x){
   if(!x)return '<span class="muted">Open slot</span><strong>0.0 <span class="muted small">pts</span></strong>';
@@ -1027,29 +1051,35 @@ function matchupPlayerCell(x){
   }):null;
   const resolvedEspnId=String(defenseDirectoryPlayer?.id||directoryPlayer?.id||rawEspnId);
   const clickable=!!resolvedEspnId&&(!!defenseDirectoryPlayer||!!directoryPlayer||isDefense||/^\d{1,12}$/.test(resolvedEspnId));
-  const name=clickable?`<button class="fa-match-player-link" onclick='openMatchupGameStats(${jsAttr(resolvedEspnId)})'>${nflPlayerName(x)}</button>`:`<b>${nflPlayerName(x)}</b>`;
-  if(x._frozenWeek&&x.points===0&&(x.inactiveVerified===true||x.liveScoreStatus==='NO_NFL_TEAM')){
-    const label=x.liveScoreStatus==='NO_NFL_TEAM'?'NFL free agent':'Inactive for this game';
-    return `<div class="fa-match-player-title">${name}</div><div class="muted small">${label}</div>
-      <strong>0.0 <span class="muted small">pts</span></strong>`;
+  const week=selectedMatchupWeek(),frozen=x._frozenWeek===week;
+  const {game,loaded,verified,teamId}=nflPlayerGame(x);
+  const points=matchupActualPoints(x,week);
+  const unavailable=teamId==='0'?'Free Agent (NFL)':
+    frozen&&x.points===0&&x.inactiveVerified===true?'Inactive for this game':
+    frozen&&x.points===0&&x.byeVerified===true?'Bye week':null;
+  if(unavailable){
+    const title=teamId==='0'?esc(x.name):nflPlayerName(x);
+    return `<div class="fa-match-player-title"><b>${title}</b></div><div class="muted small">${unavailable}</div>
+      <strong>${fmt(points)} <span class="muted small">pts</span></strong>`;
   }
-  const {game,loaded,verified}=nflPlayerGame(x);
-  const injury=String(verified?.injuryStatus||directoryPlayer?.injuryStatus||x.injuryStatus||'').toUpperCase();
-  const designation=({QUESTIONABLE:'Q',DOUBTFUL:'D',OUT:'O',INJURED_RESERVE:'IR',INJURY_RESERVE:'IR',IR:'IR',PROBABLE:'P'})[injury]||'';
-  const injuryBadge=designation?`<span class="fa-injury" title="${esc(injury)} · Latest available ESPN designation">${esc(designation)}</span>`:'';
+  const name=clickable?`<button class="fa-match-player-link" onclick='openMatchupGameStats(${jsAttr(resolvedEspnId)})'>${nflPlayerName(x)}</button>`:`<b>${nflPlayerName(x)}</b>`;
+  const savedInjury=!x.weeklyAvailability||Number(x.weeklyAvailability.week)===week?x.weeklyInjuryStatus:null;
+  const injury=String((frozen?savedInjury:verified?.injuryStatus||directoryPlayer?.injuryStatus||x.injuryStatus)||'').toUpperCase();
+  const designation=({QUESTIONABLE:'Q',DOUBTFUL:'D',OUT:'O',INJURED_RESERVE:'IR',INJURY_RESERVE:'IR',RESERVE_INJURED:'IR',IR:'IR',PROBABLE:'P'})[injury]||'';
+  const injuryBadge=designation?`<span class="fa-injury" title="${esc(injury)} · ${frozen?'Pregame designation':'Latest available ESPN designation'}">${esc(designation)}</span>`:'';
   const opponent=game?.opponent||null;
   const kickoff=game?.kickoff&&!Number.isNaN(Date.parse(game.kickoff))?new Date(game.kickoff).toLocaleString(undefined,{weekday:'short',hour:'numeric',minute:'2-digit',timeZoneName:'short'}):null;
-  const nflTeam=game?.team||(/^[A-Z]{2,3}$/.test(String(x.team||''))?x.team:null);
+  const nflTeam=game?.team||Object.keys(NFL_TEAM_IDS).find(k=>NFL_TEAM_IDS[k]===teamId);
   const gameLabel=game?`${nflTeam||''} ${game.homeAway==='home'?'vs':'@'} ${opponent||'TBD'}`:nflTeam||'NFL team unavailable';
-  const gameStatus=game?.status|| (loaded?'Bye / no game':'Schedule loading');
+  const gameStatus=game?.status||(loaded?'No game listed':'Schedule loading');
   // Do not treat season-long projections as weekly projections.
   const oprk=verified?.oprk==null?NaN:Number(verified.oprk);
   const projected=verified?.weeklyProjectedPoints==null?NaN:Number(verified.weeklyProjectedPoints);
   return `<div class="fa-match-player-title">${name} ${injuryBadge}</div>
     <div class="muted small">${esc(gameLabel)}</div>
-    <div class="muted small">${kickoff?esc(kickoff):(loaded?'No kickoff':'Loading kickoff…')} · ${esc(gameStatus)}</div>
+    ${teamId?`<div class="muted small">${kickoff?esc(kickoff):(loaded?'No kickoff':'Loading kickoff…')} · ${esc(gameStatus)}</div>`:''}
     <div class="muted small">OPRK: ${Number.isInteger(oprk)&&oprk>=1&&oprk<=32?oprk+(oprk%10===1&&oprk!==11?'st':oprk%10===2&&oprk!==12?'nd':oprk%10===3&&oprk!==13?'rd':'th'):'—'} · Proj: ${Number.isFinite(projected)&&projected>=0?fmt(projected)+' est.':'0.0 fallback'}</div>
-    <strong>${fmt(matchupActualPoints(x,selectedMatchupWeek()))} <span class="muted small">pts</span></strong>`;
+    <strong>${fmt(points)} <span class="muted small">pts</span></strong>`;
 }
 // v31: Game-specific player boxscore overlay, independent of season history.
 let fa31StatsTimer=null,fa31Selected=null,fa31Request=0;
@@ -1207,8 +1237,8 @@ function faForecastPlayer(p,week){
   const meta=nflPlayerMetaCache[key]?.data?.players?.[id];
   const feed=weeklyDirectory[id];
   const directoryPlayer=(espn?.players||[]).find(x=>String(x.id)===id);
-  const team=String(meta?.teamId||p.nflTeamId||directoryPlayer?.nflTeamId||directoryPlayer?.teamId||p.team||directoryPlayer?.team||feed?.teamId||feed?.team||'').toUpperCase();
-  const teamId=/^\d+$/.test(team)?team:NFL_TEAM_IDS[team];
+  const teamId=nflTeamForWeek(p,week,meta)??nflTeamForWeek(directoryPlayer||{},week)??nflTeamForWeek(feed||{},week);
+  if(teamId==='0')return {actual:0,projected:0,variance:0,known:true,live:false};
   const game=nflMatchupCache[key]?.data?.teams?.[teamId];
   const liveGame=game?.status==='playing'||game?.status==='live';
   const finalGame=game?.status==='final';
@@ -1326,15 +1356,17 @@ function matchupView(){
   const byeNotice=byeTeams.length?card(postseasonByes?'Earned postseason byes':'This week’s bye',
     byeTeams.map(x=>postseasonByes?'<div>'+esc(x.team)+' · '+esc(postseasonBye(week,x.id))+'</div>':esc(x.team||x.id)).join(postseasonByes?'':', ')):'';
 
-  const current=Number(state.week||state.nflDirectorySync?.currentWeek||1),isCurrent=week===current;
+  const current=Number(state.week||state.nflDirectorySync?.currentWeek||1);
   const recorded=state.weeklyLedger?.[week]?.matchups?.[game.id];
   const lineupBySlot=rows=>{const used=new Set();return STARTER_ORDER.map(slot=>{const p=(rows||[]).find(x=>!used.has(x.id)&&(x.slot===slot||(slot==='FLEX'&&['RB','WR','TE'].includes(x.slot))));if(p)used.add(p.id);return p||null;});};
   // Future weeks have no recorded lineup yet. Preview today's roster without
   // carrying current-week fantasy points into the future matchup.
   const futurePreview=players=>players.map(p=>({...p,points:0,credited:0,scoreAtSwap:0,scoringMode:null}));
-  // Active-week lineups must reflect the saved roster. Ledger snapshots are
-  // historical records, not an editable week's source of truth.
-  const historical=week<current;
+  // Postseason advancement may wait for verification after all NFL games finish.
+  // Once play is over, use the saved lineup even if the league week hasn't rolled.
+  const historical=week<current||week===current&&!!recorded&&
+    (state.postseasonNFLFinal?.[week]===true||recorded.status==='final');
+  const isCurrent=week===current&&!historical;
   const leftPlayers=isCurrent?matchupStarters(game.home):
     historical&&recorded?.homeLineup?lineupBySlot(recorded.homeLineup.map(p=>({...p,_frozenWeek:week}))):
     week>current?futurePreview(matchupStarters(game.home)):[];
@@ -1345,7 +1377,6 @@ function matchupView(){
     ?`<b>${nflPlayerName(player)}</b><div class="muted small">Projected starter · 0.0 actual</div>`
     :matchupPlayerCell(player);
   const cells=STARTER_ORDER.map((slot,i)=>`<div class="fa-match-row"><div class="fa-player">${renderStarter(leftPlayers[i])}</div><div class="fa-position">${slot}</div><div class="fa-player fa-right">${renderStarter(rightPlayers[i])}</div></div>`).join('');
-  const status=recorded?.status==='final'?'Final':week>current?'Upcoming':week<current?'Past week · provisional':(Object.values(nflMatchupCache[(Number(state.nflDirectorySync?.season||new Date().getFullYear()))+':'+week]?.data?.teams||{}).some(g=>g.status==='playing')?'Live / provisional':'Upcoming / awaiting kickoff');
   const total=(id,side)=>recorded?.status==='final'?fmt(Number(recorded[side+'Score'])||0):
     recorded?fmt((side==='home'?leftPlayers:rightPlayers).reduce((sum,p)=>sum+matchupActualPoints(p,week),0)):
     week>current?fmt(0):
@@ -1354,6 +1385,8 @@ function matchupView(){
   // future matchup. A future forecast requires that week's own verified data.
   const forecast=week>current
     ?'<div class="fa-forecast muted small">Future-week projections will appear when that week’s ESPN statistical projections are available.</div>'
+    :historical&&recorded?.status!=='final'
+    ?'<div class="fa-forecast muted small">Provisional scores · Awaiting verification</div>'
     :faMatchForecastView(leftPlayers,rightPlayers,week,recorded,Number(total(game.home,'home')),Number(total(game.away,'away')));
   return `<style>
   .fa-forecast{padding:12px 8px 18px;margin:0 0 14px;border-top:1px solid #384357}

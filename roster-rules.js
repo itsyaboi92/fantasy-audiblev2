@@ -1,5 +1,15 @@
 'use strict';
 const liveNFL=require('./live-nfl');
+// An ESPN zero is a free agent, but a stale zero from a previous week
+// cannot release a game lock. Never guess from a null or missing club.
+function confirmedFreeAgent(s,player,now=Date.now()){
+  const a=player.weeklyAvailability;
+  const age=now-Date.parse(a?.observedAt);
+  return Boolean(player.espnId)&&player.pos!=='D/ST'&&a?.teamId==='0'&&
+    String(player.nflTeamId??player.team)==='0'&&a.week===Number(s.week)&&
+    a.season===Number(s.scheduleSeason)&&age>=0&&age<=15*60000&&
+    !player.nflGame&&!player.scoringMode&&!player.points;
+}
 // Lineup moves are validated against the stored roster and game state.
 // A lineup edit uses a freshly verified NFL-week schedule, not the optional
 // scoring snapshot (which may not exist until the draft is complete).
@@ -7,6 +17,8 @@ function lineupLockReason(s,player,verifiedSchedule){
   if(!player)return 'Missing player';
   if(player.espnId||player.nflGame){
     if(!verifiedSchedule||!Array.isArray(verifiedSchedule.games))return 'NFL schedule unavailable';
+    if(confirmedFreeAgent(s,player)&&verifiedSchedule.week===Number(s.week)&&
+       verifiedSchedule.season===Number(s.scheduleSeason)&&verifiedSchedule.games.length>=10)return null;
     const id=liveNFL.teamId(player);
     if(!id)return 'NFL team could not be identified';
     const game=verifiedSchedule.games.find(g=>g.teams?.some(t=>String(t.id)===String(id)));
@@ -26,7 +38,7 @@ function lineupLockReason(s,player,verifiedSchedule){
 function lineupLocked(s,player,verifiedSchedule){return lineupLockReason(s,player,verifiedSchedule)!==null;}
 
 function slotEligible(player,slot){return slot==='FLEX'?['RB','WR','TE'].includes(player.pos):player.pos===slot;}
-function eligibleIR(player){return ['OUT','IR','INJURED_RESERVE','PUP','NFI'].includes(
+function eligibleIR(player){return ['OUT','IR','INJURED_RESERVE','INJURY_RESERVE','RESERVE_INJURED','PUP','NFI'].includes(
   String(player.injuryStatus||'').toUpperCase());}
 
-module.exports={lineupLockReason,lineupLocked,slotEligible,eligibleIR};
+module.exports={lineupLockReason,lineupLocked,slotEligible,eligibleIR,confirmedFreeAgent};
