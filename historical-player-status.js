@@ -130,19 +130,37 @@ const archivedObservations=new Map([
   ['401873136:4426515',{season:2026,week:15,teamId:'14',injuryStatus:'INJURY_RESERVE',
     observedAt:'2026-12-20T21:23:46.120Z'}]
 ]);
-function verifiedReserve(entry,game,season,week,team,summary){
+// The caller rejects scoring events and box-score appearances before
+// checking an observation from the frozen lineup.
+function verifiedPregameAbsence(entry,game,season,week,team,summary,plays){
   if(!entry?.espnId||entry.pos==='D/ST'||entry.scoringMode||entry.points!==0||
      game?.status!=='final'||!game.teams?.some(t=>String(t.id)===team))return null;
   const a=entry.weeklyAvailability??archivedObservations.get(game.id+':'+entry.espnId);
   if(!a||a.season!==season||a.week!==week||a.teamId!==team||
      String(entry.nflTeamId??entry.team)!==team||
-     !['IR','INJURED_RESERVE','INJURY_RESERVE','RESERVE_INJURED'].includes(a.injuryStatus))return null;
+     (game.season&&game.season!==season)||(game.week&&game.week!==week))return null;
+  const out=a.injuryStatus==='OUT';
+  if(!out&&!['IR','INJURED_RESERVE','INJURY_RESERVE','RESERVE_INJURED'].includes(a.injuryStatus))return null;
   const elapsed=Date.parse(game.kickoff)-Date.parse(a.observedAt);
   if(!Number.isFinite(elapsed)||elapsed<0||elapsed>60*60*1000)return null;
   // Require both teams' box scores and an actual play feed. An incomplete
   // data download must not be treated as evidence the player missed the game.
   if(!completeBoxScore(game,summary))return null;
-  return {source:'ESPN pregame injured reserve at '+a.observedAt+' for game '+game.id,
+  // Late scratches can happen on any day. Require the same final game,
+  // player statistics from both teams and no conflicting participation.
+  if(out){
+    const competition=summary.header?.competitions?.[0];
+    if(!game.id||String(competition?.id)!==String(game.id)||
+       competition?.status?.type?.completed!==true||entry.weeklyInjuryStatus!=='OUT'||
+       !game.teams.every(t=>summary.boxscore.players.some(g=>String(g.team?.id)===String(t.id)&&
+         g.statistics?.some(group=>group.athletes?.some(row=>row.athlete?.id)))))return null;
+    if(!plays?.length||plays.some(play=>play.raw?.participants?.some(p=>{
+      const ref=p.athlete?.$ref?.match(/\/athletes\/(\d+)\b/)?.[1];
+      return String(p.athlete?.id||ref||p.athleteId||p.id)===String(entry.espnId);
+    })))return null;
+  }
+  const designation=out?'OUT':'injured reserve';
+  return {source:'ESPN pregame '+designation+' at '+a.observedAt+' for game '+game.id,
     observation:a};
 }
 
@@ -152,5 +170,5 @@ function completeBoxScore(game,summary){
 }
 
 module.exports={historicalStatus,verifiedInactive,verifiedGameAbsence,loadNFLAvailability,
-  observeRoster,verifiedReserve,completeBoxScore,
+  observeRoster,verifiedPregameAbsence,completeBoxScore,
   parseSundayInactives,parseInjuryReport,explicitlyUnaffiliated};

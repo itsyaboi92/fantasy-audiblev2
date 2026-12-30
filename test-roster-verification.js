@@ -59,7 +59,7 @@ const finalGame={id:'401873136',status:'final',teams:[{id:'14'},{id:'6'}],kickof
 const summaryFor=g=>({boxscore:{players:g.teams.map(team=>({team,statistics:[{athletes:[]}]}))}});
 const receiver={id:'espn-4426515',espnId:'4426515',pos:'WR',nflTeamId:14,points:0,liveScoreStatus:'PLAY_FEED_UNAVAILABLE'};
 test('archived evidence covers only its actual game and new pregame observations work for unrelated athletes',()=>{
-  const reserve=(p,g=finalGame,summary=summaryFor(g))=>status.verifiedReserve(p,g,2026,15,'14',summary);
+  const reserve=(p,g=finalGame,summary=summaryFor(g))=>status.verifiedPregameAbsence(p,g,2026,15,'14',summary);
   assert.match(reserve(receiver).source,/2026-12-20T21:23:46/);
   const other={...receiver,id:'espn-999',espnId:'999'};
   assert.equal(reserve(other),null);

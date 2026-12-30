@@ -2448,8 +2448,10 @@ async function reconcileHistoricalMatchups(){
         Array.isArray(group.athletes)&&group.athletes.some(a=>String(a.athlete?.id||a.id||'')===c.athleteId));
       if(saved&&!saved.scoringMode&&saved.points===0&&result?.points===0&&!result.hasEvidence){
         let proof=inactive?{source:'ESPN game '+c.game.id+' explicit inactive list'}:null;
-        if(!proof&&!liveNFL.playerStats(summary).has(c.athleteId)&&eventLedger.ledger(summary).length)
-          proof=historicalPlayerStatus.verifiedReserve(saved,c.game,season,week,c.team,summary);
+        if(!proof&&!liveNFL.playerStats(summary).has(c.athleteId)){
+          const plays=eventLedger.ledger(summary);
+          if(plays.length)proof=historicalPlayerStatus.verifiedPregameAbsence(saved,c.game,season,week,c.team,summary,plays);
+        }
         if(!proof&&c.game.teams.some(t=>t.name)){
           availability ||= await historicalPlayerStatus.loadNFLAvailability(season,week);
           proof=historicalPlayerStatus.verifiedGameAbsence(c,season,week,availability);
