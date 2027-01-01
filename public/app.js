@@ -1323,7 +1323,8 @@ const postseasonFixtureLabels={
  'championship-semi':'Championship semifinal',
  'consolation-semi':'Consolation semifinal',
  'championship-final':'Championship final',
- 'consolation-final':'Consolation final'
+ 'consolation-final':'Consolation final',
+ 'crossover-final':'Semifinal losers · Crossover game'
 };
 function postseasonBye(week,id){
  const p=state.postseason;
@@ -1710,7 +1711,8 @@ function sixTeamBracket(d){
  const semi=(lane)=>p?.semifinals?.find(x=>x.kind===lane+'-semi');
  const final=(lane)=>p?.finals?.find(x=>x.kind===lane+'-final');
  const champ=semi('championship'),con=semi('consolation');
- const champFinal=final('championship'),conFinal=final('consolation');
+ const champFinal=final('championship'),conFinal=final('consolation'),crossover=final('crossover');
+ const showCrossover=!!crossover||!p||['opening','semis'].includes(p.phase);
  const championshipEntrants=new Set([p?.championshipBye,champ?.home,champ?.away].filter(x=>x!=null));
  const bracketCard=(key,title,f,weeks,[left,right],advanced,tone,endNote='',waitingHome=null)=>{
   const info=scoreData(f,weeks);
@@ -1761,6 +1763,7 @@ function sixTeamBracket(d){
   '<path class="opening" d="M235 132H245V396H235 M235 264H245"/>'+
   '<path class="championship" d="M245 132H255 M490 159H500V198H510 M490 105H502V81H742V110H765 M745 198H754V151H765"/>'+
   '<path class="consolation" d="M245 396H255 M490 423H500V462H510 M490 369H502V345H742V374H765 M745 462H754V415H765"/>'+
+  (showCrossover?'<path class="crossover" d="M745 220H750V248H765 M745 440H750V280H765"/>':'')+
   '</svg>'+
   Array.from({length:3},(_,i)=>{
    const f=opening[i],advanced=p?.phase&&p.phase!=='opening'&&f?[f.home,f.away].find(id=>championshipEntrants.has(id)):null;
@@ -1768,7 +1771,12 @@ function sixTeamBracket(d){
   }).join('')+
   finish('championship','upper',champ,champFinal,p?.championshipBye,championshipWinner)+
   finish('consolation','lower',con,conFinal,p?.consolationBye,consolationWinner)+
-  '</div></div></div><p class="fa-bracket-note">The highest original seed on each side gets a bye to the final. The championship semifinal loser finishes third; the consolation semifinal loser finishes sixth.</p></section>'+
+  (showCrossover?bracketCard('fa-bracket-crossover-final','Crossover game',crossover,[17,18],
+   ['Championship semifinal loser','Consolation semifinal loser'],p?.crossoverWinner,'crossover',
+   tie(crossover,[17,18],p?.crossoverWinner)?'Final · Higher seed wins':''):'')+
+  '</div></div></div><p class="fa-bracket-note">The highest original seed on each side gets a bye to the final. '+
+  (showCrossover?'The two semifinal losers play each other in Weeks 17–18. Their bracket finishes stay the same. ':'')+
+  'The championship semifinal loser finishes third and the consolation semifinal loser finishes sixth.</p></section>'+
   placements+card(p?'Official seeds':'Projected seeds',seeds.map((id,i)=>'<div class="row"><b>#'+(i+1)+' '+esc(team(id))+'</b><span>Qualified</span></div>').join(''));
 }
 function jumpBracketRound(index){

@@ -42,7 +42,7 @@ function seriesScore(s,week,fixture){
  week=Number(week);
  const kind=fixture?.kind;
  const firstWeek=['semi','championship-semi','consolation-semi'].includes(kind)?15:
-   ['final','third','championship-final','consolation-final'].includes(kind)?17:null;
+   ['final','third','championship-final','consolation-final','crossover-final'].includes(kind)?17:null;
  if(!firstWeek||!(week===firstWeek||week===firstWeek+1))return null;
  const leg=week-firstWeek+1;
  const {id,home,away}=fixture;
@@ -144,6 +144,46 @@ function fixtureScore(s,week,fixture){
  return result?.home===fixture.home&&result.away===fixture.away&&
   Number.isFinite(result.homeScore)&&Number.isFinite(result.awayScore)?result:null;
 }
+function sixTeamFinals(p,results){
+ const [upper,lower]=winners(results,p.seeds);
+ const eliminated=losers(results,p.seeds);
+ return [
+  ...pairs([p.championshipBye,upper],17,'championship-final'),
+  ...pairs([p.consolationBye,lower],17,'consolation-final'),
+  ...pairs(eliminated,17,'crossover-final')
+ ];
+}
+// Earlier six-team schedules stopped at two finals. Only extend an open first
+// leg when both verified semifinal totals agree with the saved bracket.
+function restoreSixTeamCrossover(s){
+ const p=s.postseason,schedule=s.frozenMatchupSchedule;
+ if(!p?.locked||p.format!==SIX_TEAM_FORMAT||p.phase!=='finals'||p.finals?.length!==2||
+    Number(s.week)!==17||!p.scheduledWeeks?.includes(17)||p.scheduledWeeks.includes(18)||
+    s.postseasonNFLFinal?.[17]||schedule?.[17]?.length!==2||schedule[18]?.length||hasRecordedWeek(s,18))return false;
+ if(p.semifinals?.length!==2||p.semifinals[0]?.kind!=='championship-semi'||
+    p.semifinals[1]?.kind!=='consolation-semi'||p.seeds?.length!==6)return false;
+ const same=(a,b)=>a?.id===b.id&&a.kind===b.kind&&a.home===b.home&&a.away===b.away;
+ for(const week of [15,16]){
+  if(!weekFinal(s,week,s.postseasonNFLFinal?.[week])||schedule[week].length!==2||
+     !p.semifinals.every(f=>schedule[week].some(g=>same(g,nextLeg(f,week)))))return false;
+ }
+ const results=p.semifinals.map(f=>{
+  const first=fixtureScore(s,15,f),second=fixtureScore(s,16,nextLeg(f,16));
+  return first&&second?aggregateScore(f,first,second):null;
+ });
+ if(results.some(x=>!x))return false;
+ const finals=sixTeamFinals(p,results),cross=finals[2];
+ const participants=new Set(finals.flatMap(f=>[f.home,f.away]));
+ if(participants.size!==6||!p.seeds.every(id=>participants.has(id))||
+    cross.home!==p.thirdPlace||cross.away!==p.sixthPlace||
+    !p.finals.every((f,i)=>same(f,finals[i])&&same(schedule[17][i],finals[i])))return false;
+ const prior=s.weeklyLedger?.[17]?.matchups||{};
+ if(!Object.entries(prior).every(([id,m])=>m?.status==='provisional'&&
+    p.finals.some(f=>f.id===id&&m.home===f.home&&m.away===f.away)))return false;
+ p.finals=[...p.finals,cross];
+ schedule[17]=[...schedule[17],cross];
+ return true;
+}
 function advanceSixTeam(s,p,verified){
  const seeds=p.seeds;
  const completed=week=>weekFinal(s,week,verified(week));
@@ -174,16 +214,15 @@ function advanceSixTeam(s,p,verified){
   return first&&second?aggregateScore(f,first,second):null;
  });
  if(results.some(x=>!x))return false;
- const [championshipWinner,consolationWinner]=winners(results,seeds);
- const [championshipLoser,consolationLoser]=losers(results,seeds);
  if(semis){
-  const finals=[
-   ...pairs([p.championshipBye,championshipWinner],17,'championship-final'),
-   ...pairs([p.consolationBye,consolationWinner],17,'consolation-final')
-  ];
+  const finals=sixTeamFinals(p,results);
   if(!installSixTeamWeek(s,p,17,finals))return false;
-  Object.assign(p,{thirdPlace:championshipLoser,sixthPlace:consolationLoser,finals,phase:'finals'});
+  Object.assign(p,{thirdPlace:finals[2].home,sixthPlace:finals[2].away,finals,phase:'finals'});
  }else{
+  const [championshipWinner,consolationWinner,crossoverWinner]=winners(results,seeds);
+  const [championshipLoser,consolationLoser]=losers(results,seeds);
+  // Record the head-to-head result separately from earned bracket placements.
+  if(crossoverWinner)p.crossoverWinner=crossoverWinner;
   p.championshipFinal={champion:championshipWinner,runnerUp:championshipLoser,third:p.thirdPlace};
   p.consolationChampion=consolationWinner;
   p.finalPlacements=[championshipWinner,championshipLoser,p.thirdPlace,
@@ -303,4 +342,4 @@ function advance(s,accounts,verified){
  }
  return false;
 }
-module.exports={SIX_TEAM_FORMAT,endWeek,regularSeasonEnd,qualifiers,ranks,weekFinal,start,advance,winner,aggregateScore,seriesScore,scoreboardSchedule};
+module.exports={SIX_TEAM_FORMAT,endWeek,regularSeasonEnd,qualifiers,ranks,weekFinal,start,advance,winner,aggregateScore,seriesScore,scoreboardSchedule,restoreSixTeamCrossover};

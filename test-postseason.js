@@ -63,8 +63,10 @@ for(let mask=0;mask<8;mask++){
   assert.match(matchupCommentary(s,16)[0].line,/advanced to the championship.*200\.75–200\.75.*higher seed/);
   assert.match(matchupCommentary(s,16)[1].line,/advanced to the consolation final/);
   advance(16);
-  const finals=[championship.slice(0,2),consolation.slice(0,2)];
+  const finals=[championship.slice(0,2),consolation.slice(0,2),[championship[2],consolation[2]]];
   assert.deepEqual(pairs(s.frozenMatchupSchedule[17]),finals);
+  assert.equal(s.postseason.finals[2].kind,'crossover-final');
+  assert.equal(new Set(finals.flat()).size,6);
   finish(s,17,()=>[100,75]);
   advance(17);
   assert.deepEqual(pairs(s.frozenMatchupSchedule[18]),finals);
@@ -75,6 +77,8 @@ for(let mask=0;mask<8;mask++){
    consolation[1],consolation[0],consolation[2]
   ].map((manager,i)=>({place:i+1,manager})));
   assert.match(matchupCommentary(s,18)[1].line,/won the consolation final and finished fourth/);
+  assert.match(matchupCommentary(s,18)[2].line,/won the crossover game/);
+  assert.equal(s.postseason.crossoverWinner,consolation[2]);
   assert.equal(s.postseason.phase,'complete');
   assert.deepEqual(s.postseason.scheduledWeeks,[14,15,16,17,18]);
  });
@@ -199,6 +203,7 @@ test('six-team views show qualification, earned byes, both brackets and final pl
  provisional.status='final';
  postseason.advance(s,accounts,verified);
  assert.match(run('postseasonView()'),/Final · Higher seed advances/);
+ assert.match(run('postseasonView()'),/id="fa-bracket-crossover-final"[^]*?openBracketMatchup\(17,2\)[^]*?Crossover game[^]*?Team 3[^]*?Team 6/);
  for(const week of [17,18]){
   finish(s,week,()=>[100,75]);
   postseason.advance(s,accounts,verified);
@@ -207,6 +212,7 @@ test('six-team views show qualification, earned byes, both brackets and final pl
  assert.match(html,/Official Bracket[^]*Championship semifinal[^]*Consolation semifinal[^]*Final placements/);
  assert.match(html,/200\.0[^]*150\.0/);
  assert.match(html,/openBracketMatchup\(18,1\)/);
+ assert.match(html,/openBracketMatchup\(18,2\)/);
  for(const {place,manager} of s.postseason.finalPlacements){
   assert.ok(html.includes('<span>'+place+'</span><b>Team '+manager+'</b>'));
  }
@@ -293,4 +299,90 @@ test('an in-progress legacy bracket retains single-week consolation',()=>{
  }
  assert.ok(s.postseason.consolationChampion);
  assert.ok(s.frozenMatchupSchedule[17].every(f=>!f.kind.startsWith('consolation')));
+});
+
+function twoFinalLeague(){
+ const {s,accounts}=league(6);
+ postseason.start(s,accounts,verified);
+ for(const week of [14,15,16]){
+  // The lower semifinal's Week 16 winner loses on aggregate.
+  finish(s,week,(_,i)=>week===14?[90,80]:week===15?
+   (i?[138.1,75.58]:[119.38,145.98]):(i?[58.8,70.62]:[88.64,111.48]));
+  postseason.advance(s,accounts,verified);
+ }
+ const p=s.postseason;
+ p.finals=p.finals.slice(0,2);
+ s.frozenMatchupSchedule[17]=structuredClone(p.finals);
+ s.week=17;
+ s.scheduleSeason=2026;
+ s.postseasonNFLFinal={15:true,16:true,17:false};
+ s.editorial=[{id:'preview-17',lines:['Title game','Consolation game']}];
+ s.players=s.managers.map(({id},i)=>({id:'p'+id,owner:id,scoreWeek:17,slot:'FLEX',pos:'WR',
+  points:id===p.sixthPlace?23.9:id===p.thirdPlace?0:i+1,liveScoreStatus:'UPDATED'}));
+ updateWeeklyLedger(s,accounts,17,[{status:'upcoming'}],[]);
+ return {s,accounts};
+}
+
+test('live scoring adds the missing semifinal losers once and keeps existing scores and lineups',async()=>{
+ const {s,accounts}=twoFinalLeague();
+ const prior=structuredClone(s),audits=[];
+ const fs=require('node:fs'),vm=require('node:vm');
+ const source=fs.readFileSync(__dirname+'/server.js','utf8');
+ const ctx=vm.createContext({
+  process:{env:{}},console:{error:message=>assert.fail(message),warn:message=>assert.fail(message)},
+  postseason,updateWeeklyLedger,ensureDraft:()=>({status:'completed'}),snapshot:async()=>({state:s}),
+  change:async fn=>fn(s,accounts),audit:(_,event)=>audits.push(event),
+  editorialTeam:(state,id)=>state.managers.find(m=>m.id===id).team,
+  currentNFLCalendar:async()=>({season:2026,week:17}),
+  liveNFL:{loadWeek:async()=>[{status:'upcoming',teams:[]}],teamId:()=>null},
+  fantasyDST:{ingestWeek:async()=>({})},pool:{},defenseStore:{},
+  mapBounded:async()=>[],expireOldInjuryState(){},refreshEditorialRecaps(){}
+ });
+ vm.runInContext(source.slice(source.indexOf('let scoringSyncBusy=false;'),source.indexOf('let historyReconcileBusy=false;')),ctx);
+ await ctx.syncNFLScoring();
+ await ctx.syncNFLScoring();
+ const games=s.frozenMatchupSchedule[17];
+ assert.equal(s.nflSync.season,2026);
+ assert.equal(games.length,3);
+ assert.deepEqual(games,s.postseason.finals);
+ assert.deepEqual(games.slice(0,2),prior.postseason.finals);
+ const cross=games[2],semis=s.postseason.semifinals;
+ assert.deepEqual([cross.home,cross.away],[semis[0].home,semis[1].away]);
+ assert.equal(cross.kind,'crossover-final');
+ assert.equal(s.editorial[0].lines.length,3);
+ assert.deepEqual(audits,['POSTSEASON_UPDATED']);
+ assert.deepEqual(s.players,prior.players);
+ for(const week of [14,15,16])assert.deepEqual(s.weeklyLedger[week],prior.weeklyLedger[week]);
+ for(const f of prior.postseason.finals){
+  const copy=structuredClone(s.weeklyLedger[17].matchups[f.id]);
+  const old=prior.weeklyLedger[17].matchups[f.id];
+  assert.deepEqual({...copy,updatedAt:old.updatedAt},old);
+ }
+ const score=postseason.seriesScore(s,17,cross);
+ assert.deepEqual([score.homeScore,score.awayScore],[0,23.9]);
+ for(const f of games.slice(0,2))s.weeklyLedger[17].matchups[f.id].status='final';
+ assert.equal(postseason.advance(s,accounts,verified),false);
+ s.weeklyLedger[17].matchups[cross.id].status='final';
+ assert.equal(postseason.advance(s,accounts,verified),true);
+ const next=postseason.scoreboardSchedule(s)[18][2];
+ assert.deepEqual([next.home,next.away,next.series.homePrior,next.series.awayPrior],[cross.home,cross.away,0,23.9]);
+});
+
+test('a crossover repair skips closed, incomplete or inconsistent schedules',()=>{
+ for(const change of [
+  s=>s.week=18,s=>s.postseason.phase='complete',s=>s.postseasonNFLFinal[17]=true,
+  s=>s.postseasonNFLFinal[15]=false,s=>s.postseason.sixthPlace=s.postseason.thirdPlace,
+  s=>s.frozenMatchupSchedule[17][1].home=s.postseason.thirdPlace,
+  s=>s.frozenMatchupSchedule[18]=[{}],
+  s=>s.weeklyLedger[16].matchups[s.frozenMatchupSchedule[16][0].id].status='provisional',
+  s=>s.weeklyLedger[15].matchups[s.frozenMatchupSchedule[15][0].id].homeScore=300,
+  s=>s.weeklyLedger[17].matchups[s.postseason.finals[0].id].status='final',
+  s=>s.weeklyLedger[17].matchups.extra={status:'provisional'}
+ ]){
+  const {s}=twoFinalLeague();
+  change(s);
+  const original=structuredClone(s);
+  assert.equal(postseason.restoreSixTeamCrossover(s),false);
+  assert.deepEqual(s,original);
+ }
 });

@@ -20,6 +20,7 @@
 .fa-bracket-lines .opening{stroke:#819dbc}
 .fa-bracket-lines .championship{stroke:#48b994}
 .fa-bracket-lines .consolation{stroke:#d69b56}
+.fa-bracket-lines .crossover{stroke:#91a8ce;stroke-dasharray:4 3}
 .fa-bracket-match,.fa-bracket-route{z-index:1;display:block;width:100%;min-width:0;padding:7px;text-align:left;background:#1a2940;border:1px solid #48607c;border-radius:10px;color:#edf3fa}
 button.fa-bracket-match:hover{background:#20344d}
 .fa-bracket-grid .championship{border-color:#3c8b78}
@@ -43,6 +44,7 @@ button.fa-bracket-match:hover{background:#20344d}
 #fa-bracket-upper-pool{grid-area:2/2/span 2/auto}
 #fa-bracket-upper-semi{grid-area:3/3/span 2/auto}
 #fa-bracket-upper-final{grid-area:2/4/span 2/auto}
+#fa-bracket-crossover-final{grid-area:4/4/span 2/auto}
 #fa-bracket-lower-pool{grid-area:6/2/span 2/auto}
 #fa-bracket-lower-semi{grid-area:7/3/span 2/auto}
 #fa-bracket-lower-final{grid-area:6/4/span 2/auto}

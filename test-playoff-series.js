@@ -17,7 +17,7 @@ function league(kind='consolation-semi',week=15){
 }
 
 for(const [week,kinds] of [[15,['semi','championship-semi','consolation-semi']],
-                          [17,['final','third','championship-final','consolation-final']]]){
+                          [17,['final','third','championship-final','consolation-final','crossover-final']]]){
  for(const kind of kinds)test(kind+' displays weekly scores and cumulative hundredths',()=>{
    const {s,first,second,b}=league(kind,week);
    assert.deepEqual(seriesScore(s,week,first),{firstWeek:week,leg:1,homePrior:0,awayPrior:0,

@@ -567,6 +567,7 @@ function editorialEdition(s,kind,week,accounts=[]){
       'championship-semi':'A two-week series for a berth in the championship final.',
       'consolation-semi':'A two-week series for a berth in the consolation final.',
       'championship-final':'A two-week series for the league title.',
+      'crossover-final':'The two semifinal losers play each other over Weeks 17 and 18.',
       'consolation-final':sixTeam?'A two-week series for fourth place.':'A two-week series for the consolation title.'
     };
     if(sixTeam&&(week===15||week===16)){
@@ -2202,10 +2203,11 @@ async function syncNFLScoring(){
   if(scoringSyncBusy)return;scoringSyncBusy=true;
   try{
     const {state}=await snapshot();
-    const season=Number(process.env.NFL_SEASON||new Date().getUTCFullYear());
     if(ensureDraft(state).status!=='completed'||!state.frozenMatchupSchedule)return;
     const calendar=await currentNFLCalendar();
-    if(state.scheduleSeason&&calendar.season!==state.scheduleSeason)return;
+    // Weeks 17 and 18 can fall in January of the following calendar year.
+    const season=Number(state.scheduleSeason||process.env.NFL_SEASON||calendar.season);
+    if(calendar.season!==season)return;
     const week=calendar.week;
     if(week<Number(state.scheduleStartWeek||1)||week>18)return;
     // Do not replay a completed scoreboard week over a newer fantasy lineup week.
@@ -2281,6 +2283,17 @@ async function syncNFLScoring(){
         player.liveScoreUpdatedAt=new Date().toISOString();changed++;
       }
       s.week=week;
+      // Add the missing game and score the current starters in one transaction.
+      if(week===17&&games.some(g=>g.status!=='final')&&postseason.restoreSixTeamCrossover(s)){
+        const {home,away}=s.postseason.finals[2];
+        const preview=s.editorial?.find(e=>e.id==='preview-17');
+        if(Array.isArray(preview?.lines)){
+          preview.lines.push(editorialTeam(s,home)+' vs '+editorialTeam(s,away)+
+            ' · The two semifinal losers play each other over Weeks 17 and 18.');
+          preview.updatedAt=new Date().toISOString();
+        }
+        audit(s,'POSTSEASON_UPDATED',null,'Added the Week 17–18 crossover game between semifinal losers.');
+      }
       updateWeeklyLedger(s,accounts,week,games,failures);
       s.postseasonNFLFinal ||= {};
       s.postseasonNFLFinal[week]=games.length>0&&games.every(g=>g.status==='final')&&failures.length===0;
@@ -2561,14 +2574,14 @@ async function syncPlayerDirectory(){
   if(directorySyncBusy)return;
   directorySyncBusy=true;
   try{
-    const season=Number(process.env.NFL_SEASON||new Date().getUTCFullYear());
     // ESPN's current scoreboard supplies the NFL calendar week; if its feed
     // is unavailable, leave existing directory entries unchanged.
     const response=await fetch('https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard?limit=100',
       {signal:AbortSignal.timeout(12000)});
     if(!response.ok)throw Error('NFL calendar scoreboard HTTP '+response.status);
     const board=await response.json();
-    if(Number(board.season?.year)!==season)throw Error('NFL season mismatch');
+    const season=Number(process.env.NFL_SEASON||board.season?.year);
+    if(!Number.isInteger(season)||season<1||Number(board.season?.year)!==season)throw Error('NFL season mismatch');
     const currentWeek=Number(board.week?.number||board.week?.week);
     if(!Number.isInteger(currentWeek)||currentWeek<1||currentWeek>18)throw Error('Invalid NFL calendar week');
     // Scan the current and preceding four weeks to cover byes and short absences.
